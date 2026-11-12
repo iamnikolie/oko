@@ -176,7 +176,7 @@ func printExtStatus(st bridge.Status, profile string) {
 	paired := "not paired ('oko ext pair -p " + profile + "')"
 	if st.Paired {
 		paired = "paired with " + st.Origin
-		if st.Profile != profile {
+		if st.Profile != "" && st.Profile != profile {
 			paired += " (the only paired Chrome profile, which is oko -p " + st.Profile + ")"
 		}
 	}
