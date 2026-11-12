@@ -63,7 +63,7 @@ oko -p mine snap
 ```
 
 Several Chrome profiles at once: pair each under its own name
-(`oko ext pair -p work` in the other one), then `-p work` drives that one.
+(`oko ext pair -p lg` in the other one), then `-p lg` drives that one.
 The extension updates itself when oko does.
 
 Install, update, build and rollback: [extension/INSTALL.md](extension/INSTALL.md).

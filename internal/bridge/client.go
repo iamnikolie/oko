@@ -119,10 +119,14 @@ func (c *Client) auth(ctx context.Context) error {
 }
 
 func (c *Client) do(ctx context.Context, path string, out interface{}) error {
+	return c.doBody(ctx, path, nil, out)
+}
+
+func (c *Client) doBody(ctx context.Context, path string, body, out interface{}) error {
 	if err := c.auth(ctx); err != nil {
 		return err
 	}
-	resp, err := c.post(ctx, path, nil)
+	resp, err := c.post(ctx, path, body)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized {
 		// The bridge restarted and forgot the ticket: shake hands again.
 		_ = resp.Body.Close()
@@ -130,7 +134,7 @@ func (c *Client) do(ctx context.Context, path string, out interface{}) error {
 		if err := c.auth(ctx); err != nil {
 			return err
 		}
-		resp, err = c.post(ctx, path, nil)
+		resp, err = c.post(ctx, path, body)
 	}
 	if err != nil {
 		return err
@@ -166,16 +170,26 @@ func (c *Client) Running(ctx context.Context) bool {
 }
 
 // Ensure starts the bridge (a detached "oko _bridge") unless it runs. A
-// bridge from another oko build is replaced while no command uses it: it
-// would keep an outdated extension folder and tell the extension an outdated
-// build.
+// bridge from another oko build is replaced, but only when it agrees that no
+// command uses it (Replace): it would keep an outdated extension folder and
+// tell the extension an outdated build. A busy one is kept and used.
 func (c *Client) Ensure(ctx context.Context) error {
 	if st, err := c.Status(ctx); err == nil {
-		if st.Build == extension.Build() || st.Clients > 0 {
+		if st.Build == extension.Build() {
 			return nil
 		}
-		if err := c.Stop(ctx); err != nil {
-			return nil // keep using it
+		if !st.Replace {
+			// From before conditional replacement: it cannot prove it is
+			// idle, so it is never stopped from here.
+			fmt.Fprintf(os.Stderr, "oko: note: the running bridge is from an older oko; "+
+				"run 'oko ext stop' when no oko command uses it, and the next command starts this one\n")
+			return nil
+		}
+		if err := c.Replace(ctx, st); err != nil {
+			return nil // busy or already changed: keep using it
+		}
+		if err := c.waitGone(ctx); err != nil {
+			return err
 		}
 	} else if !isConnRefused(err) {
 		return err
@@ -259,6 +273,18 @@ func (c *Client) Stop(ctx context.Context) error {
 	if err := c.do(ctx, "stop", nil); err != nil {
 		return err
 	}
+	return c.waitGone(ctx)
+}
+
+// Replace asks the bridge seen in st to end itself if, at that moment, no
+// command is attached and no pairing code is open. The bridge decides that
+// and stops admitting commands in one step, so a command that attached
+// after st was taken is never cut off: the bridge refuses instead.
+func (c *Client) Replace(ctx context.Context, st Status) error {
+	return c.doBody(ctx, "replace", map[string]interface{}{"pid": st.PID, "build": st.Build}, nil)
+}
+
+func (c *Client) waitGone(ctx context.Context) error {
 	for i := 0; i < 50; i++ {
 		if _, err := c.Status(ctx); err != nil && isConnRefused(err) {
 			return nil

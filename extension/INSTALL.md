@@ -30,9 +30,9 @@ Name each Chrome profile with an oko profile when you pair it:
 
 ```sh
 oko ext pair              # in Chrome profile 1: becomes oko -p mine
-oko ext pair -p work      # in Chrome profile 2 (Load unpacked the same folder there too)
+oko ext pair -p lg        # in Chrome profile 2 (Load unpacked the same folder there too)
 oko -p mine snap          # tabs given in profile 1
-oko -p work snap          # tabs given in profile 2
+oko -p lg snap            # tabs given in profile 2
 oko ext status            # every paired Chrome profile, * = the one -p names
 ```
 
@@ -42,7 +42,7 @@ profile's pairing with oko no longer works") and stops retrying until you pair
 it again. With only one Chrome profile paired, every extension profile name
 reaches it, so the single-profile flow (`-p mine`) is unchanged. The popup
 shows which oko profile a Chrome profile is ("This Chrome profile is oko -p
-work"). `oko -p work down` gives back work's tabs and keeps the bridge for the
+lg"). `oko -p lg down` gives back lg's tabs and keeps the bridge for the
 others; `oko ext stop` stops it for all.
 
 ## Use
@@ -75,12 +75,15 @@ others; `oko ext stop` stops it for all.
 
 - One tab: popup → **Take back** next to it (or **Take it back** on the tab
   itself), or **Cancel** on Chrome's yellow bar.
-- Everything: popup → **Take all back**, or `oko ext release`.
-- `oko -p mine down` (or `oko ext stop`) releases every tab and stops the bridge.
+- Every tab of one Chrome profile: that profile's popup → **Take all back**, or
+  `oko ext release` (`-p lg` for that Chrome profile; default `mine`).
+- `oko -p mine down` gives back that Chrome profile's tabs too; it stops the
+  bridge only when no other Chrome profile is connected.
+- Every tab in every Chrome profile, and the bridge: `oko ext stop`.
 
 ## Roll back
 
-1. `oko ext unpair` (or `-p work`: the bridge forgets that Chrome profile's key).
+1. `oko ext unpair` (or `-p lg`: the bridge forgets that Chrome profile's key).
 2. `chrome://extensions` → oko → **Remove**.
 3. Optional: `rm -rf ~/.oko/extension ~/.oko/profiles/mine`.
 
@@ -90,9 +93,15 @@ Update oko (`brew upgrade oko`, a new release binary, or `make install`).
 That is all from 0.3 on:
 
 1. The next oko command on an extension profile replaces a bridge from another
-   oko build (when no command is using it), and the new bridge writes its
-   extension files into `~/.oko/extension/unpacked` — only the files that
-   changed, each in one rename, never half-written under a running extension.
+   oko build, and the new bridge writes its extension files into
+   `~/.oko/extension/unpacked` — only the files that changed, each in one
+   rename, never half-written under a running extension, one oko at a time.
+   The old bridge itself decides it is idle (no command attached, no pairing
+   code open) and from then on refuses new commands, so a replacement never
+   cuts off a command; a busy bridge is kept until a later command finds it
+   idle. A bridge from an oko before this check is never stopped
+   automatically: oko prints a note, and `oko ext stop` (when nothing uses it)
+   lets the next command start the new one.
 2. Every extension file set has a build hash (`build.js`, written by oko). After
    the handshake the bridge names its build; an extension that runs another
    one and finds that build in its folder reloads itself

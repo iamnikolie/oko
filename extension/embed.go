@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
+	"syscall"
 )
 
 // Files is the unpacked extension.
@@ -22,7 +24,14 @@ var Files embed.FS
 // buildFile holds the build hash in the written folder.
 const buildFile = "build.js"
 
+// buildOverride, set only with -ldflags -X (the e2e tests build an oko that
+// claims another build), replaces the hash.
+var buildOverride string
+
 var build = sync.OnceValue(func() string {
+	if buildOverride != "" {
+		return buildOverride
+	}
 	var names []string
 	_ = fs.WalkDir(Files, ".", func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && p != buildFile {
@@ -56,18 +65,38 @@ func BuildJS() []byte {
 // file that already holds its content is left alone; any other is replaced
 // in one rename. Chrome serves a loaded unpacked extension from this folder,
 // so a file must never be half-written there.
-func Write(dir string) error {
+//
+// Several oko processes write the folder at once ('oko ext path', 'ext
+// pair', a starting bridge, maybe of different builds): the whole Write holds
+// an exclusive lock on dir+".lock", so one build's files and build.js never
+// mix with another's, and each file goes through a temporary of its own.
+func Write(dir string) error { return write(dir, Files, BuildJS()) }
+
+func write(dir string, files fs.FS, buildJS []byte) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	err := fs.WalkDir(Files, ".", func(p string, d fs.DirEntry, err error) error {
+	unlock, err := lockDir(dir, syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// Under the lock no other writer is at work: a temporary still there was
+	// left by one that died.
+	_ = fs.WalkDir(os.DirFS(dir), ".", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && isTemp(d.Name()) {
+			_ = os.Remove(filepath.Join(dir, p))
+		}
+		return nil
+	})
+	err = fs.WalkDir(files, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || p == buildFile {
 			return err
 		}
 		if d.IsDir() {
 			return os.MkdirAll(filepath.Join(dir, p), 0o700)
 		}
-		b, err := Files.ReadFile(p)
+		b, err := fs.ReadFile(files, p)
 		if err != nil {
 			return err
 		}
@@ -76,20 +105,53 @@ func Write(dir string) error {
 	if err != nil {
 		return err
 	}
-	return writeIfChanged(filepath.Join(dir, buildFile), BuildJS())
+	return writeIfChanged(filepath.Join(dir, buildFile), buildJS)
+}
+
+// lockDir takes a flock (how: LOCK_EX or LOCK_SH) on dir's lock file, next to
+// the folder so Chrome never sees it.
+func lockDir(dir string, how int) (func(), error) {
+	f, err := os.OpenFile(filepath.Clean(dir)+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(f.Fd()), how)
+		if err != syscall.EINTR {
+			break
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
+}
+
+const tempSuffix = ".oko-tmp"
+
+func isTemp(name string) bool {
+	return strings.HasPrefix(name, ".") && strings.HasSuffix(name, tempSuffix)
 }
 
 func writeIfChanged(path string, b []byte) error {
 	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, b) {
 		return nil
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*"+tempSuffix)
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	tmp := f.Name()
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
 		_ = os.Remove(tmp)
-		return err
 	}
-	return nil
+	return err
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -60,6 +61,10 @@ type Status struct {
 	AllowNew bool   `json:"allow_new_tabs"`
 	Tabs     []Tab  `json:"tabs"`
 	Clients  int    `json:"clients"` // oko commands attached, every profile
+	// Replace: this bridge takes /control/replace, so a newer oko can swap
+	// it out only while it is idle (see Server.replace). A bridge without it
+	// is never stopped by Ensure.
+	Replace bool `json:"replace"`
 	// Links is every paired profile.
 	Links []Link `json:"links"`
 }
@@ -93,6 +98,16 @@ type Server struct {
 	// CLI authentication: pending handshakes by bridge nonce, and tickets.
 	authPending map[string]pendingAuth
 	tickets     map[string]time.Time // ticket → expiry
+
+	// attached counts /cdp connections from the moment they are admitted
+	// (before the websocket handshake) until they close. draining is set by
+	// a replacement that found none: from then on no command is admitted
+	// and the process ends. Both under mu, so a replacement and an
+	// admission never miss each other.
+	attached int
+	draining bool
+	// exit ends the process after a stop or replacement (tests swap it).
+	exit func()
 }
 
 type pendingAuth struct {
@@ -119,6 +134,7 @@ func NewServer(port int, secret string, pair *Pairing) *Server {
 
 		authPending: map[string]pendingAuth{},
 		tickets:     map[string]time.Time{},
+		exit:        func() { os.Exit(0) },
 	}
 }
 
@@ -136,7 +152,7 @@ func (s *Server) Serve(ln net.Listener) error {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/ext", s.guard(false, s.extHandler()))
-	mux.Handle("/cdp/", s.guard(true, s.cdpHandler()))
+	mux.Handle("/cdp/", s.guard(true, s.admit(s.cdpHandler())))
 	mux.Handle("/control/", s.guard(true, http.HandlerFunc(s.control)))
 	return mux
 }
@@ -168,6 +184,54 @@ func (s *Server) guard(client bool, h http.Handler) http.Handler {
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// errDraining is what a command hears from a bridge on its way out.
+var errDraining = errors.New("the oko bridge is being replaced by a newer oko: run the command again")
+
+// admit counts a /cdp connection for its whole life, or refuses it once a
+// replacement has begun.
+func (s *Server) admit(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		if s.draining {
+			s.mu.Unlock()
+			http.Error(w, "oko bridge: "+errDraining.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		s.attached++
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			s.attached--
+			s.mu.Unlock()
+		}()
+		h.ServeHTTP(w, r)
+	})
+}
+
+// replace is the conditional stop a newer oko asks for: only this very
+// bridge (pid and build as the caller saw them in its status), only with no
+// command attached and no pairing code open. In one step under mu it then
+// starts draining, so a command arriving after the check is refused instead
+// of being cut off when the process ends.
+func (s *Server) replace(pid int, build string) error {
+	if pid != os.Getpid() || build != extension.Build() {
+		return errors.New("not the bridge the caller saw")
+	}
+	s.mu.Lock() // lock order: s.mu, then the pairing's own
+	defer s.mu.Unlock()
+	if open, _ := s.pair.CodeOpen(); open {
+		return errors.New("busy: a pairing code is open")
+	}
+	if s.draining {
+		return errors.New("already being replaced")
+	}
+	if s.attached > 0 {
+		return fmt.Errorf("busy: %d oko command(s) attached", s.attached)
+	}
+	s.draining = true
+	return nil
 }
 
 // ticketOK checks the ticket a CLI got from the handshake (header, or the
@@ -273,6 +337,8 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Nonce string `json:"nonce"`
 		Proof string `json:"proof"`
+		PID   int    `json:"pid"`
+		Build string `json:"build"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 	profile := requestProfile(r)
@@ -294,7 +360,13 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	case "status":
 		write(s.Status(profile), nil)
 	case "pair":
-		code, err := s.pair.NewCode(profile)
+		s.mu.Lock() // with replace: a code is opened before or refused after
+		var code string
+		err := errDraining
+		if !s.draining {
+			code, err = s.pair.NewCode(profile)
+		}
+		s.mu.Unlock()
 		write(map[string]string{"code": code}, err)
 	case "unpair":
 		// By the exact name: never another profile's pairing by fallback.
@@ -312,13 +384,28 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		write(map[string]bool{"ok": err == nil}, err)
 	case "stop":
 		write(map[string]bool{"ok": true}, nil)
-		go func() {
-			time.Sleep(100 * time.Millisecond)
-			os.Exit(0)
-		}()
+		s.exitSoon()
+	case "replace":
+		if err := s.replace(body.PID, body.Build); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		logf("replaced by a newer oko (extension build %s → another)", extension.Build())
+		write(map[string]bool{"ok": true}, nil)
+		s.exitSoon()
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// exitSoon ends the process once the answer is out.
+func (s *Server) exitSoon() {
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		s.exit()
+	}()
 }
 
 // Status reports, for the oko profile name, its pairing, its extension link
@@ -326,7 +413,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 func (s *Server) Status(name string) Status {
 	name = s.pair.Resolve(name)
 	open, codeFor := s.pair.CodeOpen()
-	st := Status{Port: s.port, PID: os.Getpid(), Profile: name, CodeOpen: open, CodeFor: codeFor, Build: extension.Build()}
+	st := Status{Port: s.port, PID: os.Getpid(), Profile: name, CodeOpen: open, CodeFor: codeFor, Build: extension.Build(), Replace: true}
 	if e, ok := s.pair.Get(name); ok {
 		st.Paired, st.Origin = true, e.Origin
 	}

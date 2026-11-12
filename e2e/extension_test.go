@@ -144,6 +144,16 @@ func startExtChrome(t *testing.T, extDir string) *extHarness {
 		}
 		_ = p.Close()
 	}
+	h.attachWorker()
+	return h
+}
+
+// attachWorker finds the extension's service worker, attaches to it and
+// waits until it has set up globalThis.oko (also after a restart).
+func (h *extHarness) attachWorker() {
+	t := h.t
+	t.Helper()
+	extID := h.id
 	var sw proto.TargetTargetID
 	for i := 0; i < 100 && sw == ""; i++ {
 		res, err := proto.TargetGetTargets{}.Call(h.b)
@@ -172,13 +182,12 @@ func startExtChrome(t *testing.T, extDir string) *extHarness {
 		v, err := h.js("typeof globalThis.oko")
 		last = fmt.Sprint(v, err)
 		if v == `"object"` {
-			return h
+			return
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	where, _ := h.js("location.href + ' ' + Object.keys(globalThis).filter(k => !/^on/.test(k)).slice(0,30).join(',')")
 	t.Fatalf("extension worker never came up: %s (%s)", last, where)
-	return h
 }
 
 // stopChrome closes the test Chrome the way a user would (Browser.close over

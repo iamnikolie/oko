@@ -298,11 +298,11 @@ oko -p mine tabs         # only the tabs the user handed over
 oko -p mine snap         # every per-tab command works as usual: open, snap, read, text, html, shot, eval,
                          #   click, fill, type, press, hover, scroll, upload, wait, tab, close, console, net, perf, record
 oko ext status           # bridge, pairing, link, handed-over tabs; every paired Chrome profile
-oko ext release          # give every tab back;  oko ext unpair / oko ext stop
+oko ext release          # give back this Chrome profile's tabs;  oko ext unpair / oko ext stop (every profile + bridge)
 ```
 
 - Several Chrome profiles: each is paired under its own oko profile
-  (`oko ext pair -p work` in the second one) and all stay connected; `-p work`
+  (`oko ext pair -p lg` in the second one) and all stay connected; `-p lg`
   drives the tabs given in that Chrome profile, `-p mine` the first one's. With
   a single paired Chrome profile any extension profile name reaches it. Ask the
   user which Chrome profile a task is for when several are paired.
@@ -322,7 +322,10 @@ oko ext release          # give every tab back;  oko ext unpair / oko ext stop
   every handed-over tab and reconnects on its own with the same pairing; ask
   the user to give the tabs again once it is back. If it repeats, stop
   whatever holds the port (or move it) and pair again.
-  `down` releases every tab and stops the bridge; it never closes the user's Chrome.
+  `oko -p mine down` and `ext release` give back that Chrome profile's tabs
+  only (`down` also stops the bridge when no other profile is connected);
+  `oko ext stop` releases every profile's tabs and stops the bridge. None of
+  them closes the user's Chrome.
 - Chrome's own pages (chrome://, the Web Store, other extensions) cannot be
   handed over or navigated to. Chrome shows a "started debugging this browser"
   bar while a tab is held; pressing Cancel there releases the tab.

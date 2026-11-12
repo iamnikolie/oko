@@ -52,7 +52,7 @@ func TestWrite(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(dir, "popup.js")); string(got) != string(want) {
 		t.Fatal("a changed file was not replaced")
 	}
-	tmp, _ := filepath.Glob(filepath.Join(dir, "*.tmp"))
+	tmp, _ := filepath.Glob(filepath.Join(dir, "*"+tempSuffix))
 	if len(tmp) > 0 {
 		t.Fatalf("left over: %v", tmp)
 	}

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-rod/rod/lib/cdp"
 	"github.com/go-rod/rod/lib/proto"
 	"github.com/iamnikolie/oko/extension"
 	"github.com/iamnikolie/oko/internal/bridge"
@@ -217,6 +218,85 @@ func TestExtensionWorkerDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return workers() > 0 })
+	// The worker that came back is oko, not just a target.
+	h.attachWorker()
+	if st := h.state(); st.Build == "" {
+		t.Fatalf("the restarted worker: %+v", st)
+	}
+}
+
+// TestExtensionBridgeReplace: a bridge of another oko build is replaced by
+// the next command only while no command is attached to it; a busy one is
+// kept and its command keeps its link.
+func TestExtensionBridgeReplace(t *testing.T) {
+	port := freePort(t)
+	t.Setenv("OKO_EXT_PORT", fmt.Sprint(port))
+	t.Setenv("OKO_PROFILE", "")
+	t.Cleanup(func() { _ = exec.Command(bin, "ext", "stop").Run() })
+	old := filepath.Join(t.TempDir(), "oko-old")
+	const oldBuild = "0ld0ld0ld0ld0ld0"
+	if out, err := exec.Command("go", "build", "-o", old,
+		"-ldflags", "-X github.com/iamnikolie/oko/extension.buildOverride="+oldBuild, "..").CombinedOutput(); err != nil {
+		t.Fatalf("build the old oko: %v %s", err, out)
+	}
+	c, err := bridge.NewClient(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := func() bridge.Status {
+		t.Helper()
+		st, err := c.Status(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	// ensure runs a command that starts or replaces the bridge first (and
+	// then fails: this profile is not paired) without starting a Chrome.
+	ensure := func(oko string) []byte {
+		out, _ := exec.Command(oko, "ext", "unpair", "-p", "replacetest").CombinedOutput()
+		return out
+	}
+	out := ensure(old)
+	if _, err := c.Status(t.Context()); err != nil {
+		lg, _ := os.ReadFile(filepath.Join(home, "extension", "bridge.log"))
+		t.Fatalf("the old bridge did not start: %v\n%s\n%s", err, out, lg)
+	}
+	st := status()
+	if st.Build != oldBuild {
+		t.Fatalf("old bridge: %+v", st)
+	}
+
+	// A command is attached: the new oko keeps the old bridge.
+	u, err := c.CDPURL(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := new(cdp.WebSocket)
+	if err := ws.Connect(t.Context(), u, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return status().Clients == 1 })
+	ensure(bin)
+	if st2 := status(); st2.PID != st.PID || st2.Build != oldBuild || st2.Clients != 1 {
+		t.Fatalf("a busy bridge was replaced: %+v", st2)
+	}
+	cc := cdp.New().Start(ws)
+	go func() {
+		for range cc.Event() {
+		}
+	}()
+	if _, err := cc.Call(t.Context(), "", "Target.getTargets", nil); err != nil {
+		t.Fatalf("the attached command lost its link: %v", err)
+	}
+
+	// Idle: the next command replaces it with a bridge of its own build.
+	_ = ws.Close()
+	waitFor(t, func() bool { return status().Clients == 0 })
+	ensure(bin)
+	if st3 := status(); st3.PID == st.PID || st3.Build != extension.Build() {
+		t.Fatalf("an idle bridge of another build was kept: %+v", st3)
+	}
 }
 
 // TestExtensionTwoProfiles: the same unpacked extension in two Chrome

@@ -31,18 +31,41 @@ type testBridge struct {
 	srv    *Server
 	port   int
 	secret string
+	// exited is closed when the bridge would have ended its process.
+	exited chan struct{}
 }
 
-func newTestBridge(t *testing.T) *testBridge {
+func newTestBridge(t *testing.T) *testBridge { return newWrappedBridge(t, nil) }
+
+// newWrappedBridge serves the bridge's handler through wrap (nil: as is), to
+// hold or rewrite answers on their way to the CLI.
+func newWrappedBridge(t *testing.T, wrap func(http.Handler) http.Handler) *testBridge {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	srv := NewServer(port, "s3cret-s3cret-s3cret-s3cret-s3cret", LoadPairing(filepath.Join(t.TempDir(), "paired.json")))
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = ln.Close() })
-	return &testBridge{t: t, srv: srv, port: port, secret: srv.secret}
+	b := &testBridge{t: t, srv: srv, port: port, secret: srv.secret, exited: make(chan struct{})}
+	var once sync.Once
+	srv.exit = func() { once.Do(func() { close(b.exited) }) }
+	h := srv.Handler()
+	if wrap != nil {
+		h = wrap(h)
+	}
+	hs := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = hs.Serve(ln) }()
+	t.Cleanup(func() { _ = hs.Close() })
+	return b
+}
+
+func (b *testBridge) hasExited() bool {
+	select {
+	case <-b.exited:
+		return true
+	default:
+		return false
+	}
 }
 
 func (b *testBridge) client() *Client { return &Client{Port: b.port, secret: b.secret} }

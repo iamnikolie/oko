@@ -241,7 +241,7 @@ var extCmd = &cobra.Command{
 		"started with a debugging port. Pair once ('oko ext pair'), hand a tab over in the\n" +
 		"extension popup, then use any command with -p mine.\n\n" +
 		"Several Chrome profiles at once: pair each under its own oko profile\n" +
-		"('oko ext pair -p work' in the other Chrome profile), then -p work drives that one.\n" +
+		"('oko ext pair -p lg' in the other Chrome profile), then -p lg drives that one.\n" +
 		"With a single paired Chrome profile every extension profile name reaches it.",
 }
 
@@ -329,7 +329,7 @@ var extStatusCmd = &cobra.Command{
 
 var extReleaseCmd = &cobra.Command{
 	Use:   "release",
-	Short: "Give every tab back to you (the extension detaches from all of them)",
+	Short: "Give back every tab of one Chrome profile (-p; default mine); 'oko ext stop' does all",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -341,7 +341,7 @@ var extReleaseCmd = &cobra.Command{
 		if err := c.ReleaseAll(ctx); err != nil {
 			return err
 		}
-		fmt.Fprintln(stdout, "released every tab")
+		fmt.Fprintf(stdout, "released every tab of -p %s (other Chrome profiles keep theirs; 'oko ext stop' releases all)\n", c.Profile)
 		return nil
 	},
 }
@@ -371,7 +371,7 @@ var extUnpairCmd = &cobra.Command{
 
 var extStopCmd = &cobra.Command{
 	Use:   "stop",
-	Short: "Release every tab and stop the bridge",
+	Short: "Release every tab in every paired Chrome profile and stop the bridge",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
