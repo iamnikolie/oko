@@ -10,12 +10,26 @@ import (
 
 const testOrigin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
 
+const (
+	installA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	installB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+func mustKey(t *testing.T, p *Pairing, origin, install string) Paired {
+	t.Helper()
+	e, legacy, ok := p.lookup(origin, install)
+	if !ok || legacy {
+		t.Fatalf("no pairing for %s/%s (legacy %v)", origin, install, legacy)
+	}
+	return e
+}
+
 func TestPairingCode(t *testing.T) {
 	p := LoadPairing(filepath.Join(t.TempDir(), "paired.json"))
 	if _, err := p.beginPair(testOrigin); err != errNoCode {
 		t.Fatalf("pair without a code: %v", err)
 	}
-	code, err := p.NewCode()
+	code, err := p.NewCode(DefaultName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,34 +45,100 @@ func TestPairingCode(t *testing.T) {
 	}
 	key := make([]byte, 32)
 	key[0] = 7
-	if err := p.completePair(got, key, testOrigin); err != nil {
-		t.Fatal(err)
+	if name, err := p.completePair(got, key, testOrigin, installA); err != nil || name != DefaultName {
+		t.Fatal(name, err)
 	}
 	if _, err := p.beginPair(testOrigin); err != errNoCode {
 		t.Fatalf("code worked twice: %v", err)
 	}
-	if k, ok := p.key(testOrigin); !ok || k[0] != 7 {
+	if e := mustKey(t, p, testOrigin, installA); e.key()[0] != 7 {
 		t.Fatal("key not stored")
 	}
-	if _, ok := p.key("chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); ok {
+	if _, _, ok := p.lookup("chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", installA); ok {
 		t.Fatal("key handed to another extension")
+	}
+	if _, _, ok := p.lookup(testOrigin, installB); ok {
+		t.Fatal("key handed to the same extension in another Chrome profile")
 	}
 
 	q := LoadPairing(p.path)
-	if _, ok := q.key(testOrigin); !ok || q.Paired() != testOrigin {
-		t.Fatal("pairing not persisted")
-	}
-	if err := q.Unpair(); err != nil || q.Paired() != "" {
+	mustKey(t, q, testOrigin, installA)
+	if err := q.Unpair(DefaultName); err != nil || len(q.All()) != 0 {
 		t.Fatalf("unpair: %v", err)
 	}
-	if _, ok := q.key(testOrigin); ok {
+	if _, _, ok := q.lookup(testOrigin, installA); ok {
 		t.Fatal("key still there after unpair")
+	}
+}
+
+// TestPairingProfiles: the same extension in two Chrome profiles pairs for
+// two oko profiles, and pairing one never takes the other's place.
+func TestPairingProfiles(t *testing.T) {
+	p := LoadPairing(filepath.Join(t.TempDir(), "paired.json"))
+	pair := func(name, install string, k byte) {
+		t.Helper()
+		_, _ = p.NewCode(name)
+		code, err := p.beginPair(testOrigin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := make([]byte, 32)
+		key[0] = k
+		if got, err := p.completePair(code, key, testOrigin, install); err != nil || got != name {
+			t.Fatal(got, err)
+		}
+	}
+	pair("mine", installA, 1)
+	pair("work", installB, 2)
+	if a, b := mustKey(t, p, testOrigin, installA), mustKey(t, p, testOrigin, installB); a.Name != "mine" || b.Name != "work" || a.key()[0] != 1 || b.key()[0] != 2 {
+		t.Fatalf("two profiles: %+v %+v", a, b)
+	}
+	if p.Resolve("work") != "work" || p.Resolve("mine") != "mine" || p.Resolve("other") != "other" {
+		t.Fatal("resolve with two pairings")
+	}
+	// Pairing "work" again from install A moves A there; "mine" loses it.
+	pair("work", installA, 3)
+	if e := mustKey(t, p, testOrigin, installA); e.Name != "work" || e.key()[0] != 3 {
+		t.Fatalf("re-paired: %+v", e)
+	}
+	if _, _, ok := p.lookup(testOrigin, installB); ok {
+		t.Fatal("the profile's old install still paired")
+	}
+	if len(p.All()) != 1 || p.Resolve("mine") != "work" {
+		t.Fatalf("one pairing left must answer every name: %+v", p.All())
+	}
+	if err := p.Unpair("mine"); err != nil || len(p.All()) != 1 {
+		t.Fatal("unpair of a name with no pairing removed another")
+	}
+}
+
+// TestPairingFromBeforeProfiles: a pairing file with one key becomes the
+// pairing of DefaultName; the first install that proves its key adopts it,
+// and the same extension in another Chrome profile does not.
+func TestPairingFromBeforeProfiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "paired.json")
+	key := strings.Repeat("07", 32)
+	if err := writeFile(path, `{"key":"`+key+`","origin":"`+testOrigin+`","paired_at":"2026-11-12T09:38:27Z"}`); err != nil {
+		t.Fatal(err)
+	}
+	p := LoadPairing(path)
+	if e, legacy, ok := p.lookup(testOrigin, ""); !ok || legacy || e.Name != DefaultName {
+		t.Fatalf("an extension without install id: %+v %v %v", e, legacy, ok)
+	}
+	e, legacy, ok := p.lookup(testOrigin, installA)
+	if !ok || !legacy || e.Key != key {
+		t.Fatalf("legacy lookup: %+v %v %v", e, legacy, ok)
+	}
+	p.adopt(e.Name, installA)
+	mustKey(t, LoadPairing(path), testOrigin, installA)
+	if _, _, ok := p.lookup(testOrigin, installB); ok {
+		t.Fatal("another install got the adopted key")
 	}
 }
 
 func TestPairingCodeBurnsAndExpires(t *testing.T) {
 	p := LoadPairing(filepath.Join(t.TempDir(), "paired.json"))
-	_, _ = p.NewCode()
+	_, _ = p.NewCode(DefaultName)
 	for i := 0; i < codeAttempts; i++ {
 		if _, err := p.beginPair(testOrigin); err != nil {
 			t.Fatalf("attempt %d: %v", i, err)
@@ -73,7 +153,7 @@ func TestPairingCodeBurnsAndExpires(t *testing.T) {
 
 	now := time.Now()
 	p.now = func() time.Time { return now }
-	_, _ = p.NewCode()
+	_, _ = p.NewCode(DefaultName)
 	p.now = func() time.Time { return now.Add(codeTTL + time.Second) }
 	if _, err := p.beginPair(testOrigin); err != errCodeExpired {
 		t.Fatalf("expired code: %v", err)
@@ -85,7 +165,7 @@ func TestOldPairingIsUnpaired(t *testing.T) {
 	if err := writeFile(path, `{"token_sha256":"ab","origin":"`+testOrigin+`"}`); err != nil {
 		t.Fatal(err)
 	}
-	if LoadPairing(path).Paired() != "" {
+	if len(LoadPairing(path).All()) != 0 {
 		t.Fatal("a token-hash pairing from before mutual authentication still counts")
 	}
 }

@@ -22,10 +22,20 @@
   <span id="link" class="state"><i></i><span id="link-label">…</span></span>
 </header>
 
+<div id="notice" class="alert" hidden>
+  <b id="notice-what"></b>
+  <span id="notice-do"></span>
+  <button id="notice-btn" class="primary" hidden></button>
+</div>
 <div id="untrusted" class="alert" hidden>
   <b>oko closed the link: the bridge failed a security check.</b>
   <span>oko reconnects on its own and cannot drive tabs until then. If this keeps happening, pair again with a fresh code from <code>oko ext pair</code>.<span id="untrusted-held" hidden> oko let go of the tabs you gave it. Give them again once the link is back.</span></span>
   <p id="untrusted-why" class="why" hidden></p>
+</div>
+<div id="replaced" class="alert" hidden>
+  <b>This Chrome profile’s pairing with oko no longer works.</b>
+  <span>oko was paired again for <span id="replaced-name">this profile</span>, perhaps from another Chrome profile. To use oko here, run <code id="replaced-cmd">oko ext pair</code> and type the code below.<span id="replaced-held" hidden> oko let go of the tabs you gave it here.</span></span>
+  <p class="why">If you did not pair oko anywhere else, another program may be answering on the bridge port.</p>
 </div>
 <p id="error" class="error" hidden></p>
 
@@ -65,6 +75,7 @@
   </section>
 </main>
 
+<p id="who" class="who" hidden></p>
 <footer>
   <p id="foot">oko only reaches the tabs you give it here.</p>
   <button id="repair" class="text" hidden>Pair again</button>

@@ -297,9 +297,15 @@ oko ext pair             # once: prints a code + the folder to "Load unpacked"; 
 oko -p mine tabs         # only the tabs the user handed over
 oko -p mine snap         # every per-tab command works as usual: open, snap, read, text, html, shot, eval,
                          #   click, fill, type, press, hover, scroll, upload, wait, tab, close, console, net, perf, record
-oko ext status           # bridge, pairing, link, handed-over tabs
+oko ext status           # bridge, pairing, link, handed-over tabs; every paired Chrome profile
 oko ext release          # give every tab back;  oko ext unpair / oko ext stop
 ```
+
+- Several Chrome profiles: each is paired under its own oko profile
+  (`oko ext pair -p work` in the second one) and all stay connected; `-p work`
+  drives the tabs given in that Chrome profile, `-p mine` the first one's. With
+  a single paired Chrome profile any extension profile name reaches it. Ask the
+  user which Chrome profile a task is for when several are paired.
 
 - oko sees and drives only handed-over tabs. With none, commands fail with
   "no tab is handed to oko": ask the user to click the oko icon on the tab and

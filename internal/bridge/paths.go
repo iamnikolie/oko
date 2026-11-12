@@ -39,6 +39,9 @@ func Port() int {
 // Dir holds the bridge's state: pairing, client secret, pid, log.
 func Dir(home string) string { return filepath.Join(home, "extension") }
 
+// UnpackedDir is the folder the extension is loaded from ("Load unpacked").
+func UnpackedDir(home string) string { return filepath.Join(Dir(home), "unpacked") }
+
 func secretPath(dir string) string  { return filepath.Join(dir, "client.secret") }
 func pairingPath(dir string) string { return filepath.Join(dir, "paired.json") }
 func pidPath(dir string) string     { return filepath.Join(dir, "bridge.pid") }

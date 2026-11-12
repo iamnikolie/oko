@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -77,11 +75,13 @@ func checkExtSupport(cmd *cobra.Command) error {
 	return nil
 }
 
-func extClient() (*bridge.Client, error) { return bridge.NewClient(chrome.Home()) }
+// extClient is a bridge client for oko profile name: its commands drive the
+// Chrome profile paired for name.
+func extClient(name string) (*bridge.Client, error) { return bridge.NewClientFor(chrome.Home(), name) }
 
 // connectExtension attaches to the bridge in place of a launched Chrome.
 func connectExtension(ctx context.Context, p *chrome.Profile) (*session, error) {
-	c, err := extClient()
+	c, err := extClient(p.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -114,10 +114,12 @@ func readyExtension(ctx context.Context, c *bridge.Client, p *chrome.Profile) (b
 	if !st.Paired {
 		return st, fmt.Errorf("profile %s drives your Chrome through the oko extension, but no extension is paired: run 'oko ext pair -p %s'", p.Name, p.Name)
 	}
-	if st.Connected {
+	if st.Ready {
 		return st, nil
 	}
-	fmt.Fprintln(stderr, "oko: waiting for the oko extension to connect (opening its popup connects at once)")
+	if !st.Connected {
+		fmt.Fprintln(stderr, "oko: waiting for the oko extension to connect (opening its popup connects at once)")
+	}
 	wctx, cancel := context.WithTimeout(ctx, extWait)
 	defer cancel()
 	st, err = c.WaitExtension(wctx)
@@ -127,39 +129,43 @@ func readyExtension(ctx context.Context, c *bridge.Client, p *chrome.Profile) (b
 	return st, nil
 }
 
-// stopExtension gives every tab back and ends the bridge ('oko down').
-func stopExtension(ctx context.Context) (bool, error) {
-	c, err := extClient()
+// stopExtension gives the tabs of oko profile name back ('oko down'), or of
+// every paired profile when all is set ('oko ext stop'). It ends the bridge
+// when all is set or no other paired Chrome profile is connected: the bridge
+// serves every profile.
+func stopExtension(ctx context.Context, name string, all bool) (bool, error) {
+	c, err := extClient(name)
 	if err != nil {
 		return false, err
 	}
-	if !c.Running(ctx) {
+	st, err := c.Status(ctx)
+	if err != nil {
 		return false, nil
 	}
+	others := false
+	for _, l := range st.Links {
+		if l.Name == st.Profile {
+			continue
+		}
+		if all {
+			if oc, err := extClient(l.Name); err == nil {
+				_ = oc.ReleaseAll(ctx)
+			}
+		} else if l.Connected {
+			others = true
+		}
+	}
 	_ = c.ReleaseAll(ctx)
+	if others {
+		return true, nil
+	}
 	return true, c.Stop(ctx)
 }
 
 // writeExtension writes the embedded extension where Chrome loads it from.
 func writeExtension() (string, error) {
-	dir := filepath.Join(bridge.Dir(chrome.Home()), "unpacked")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	err := fs.WalkDir(extension.Files, ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return os.MkdirAll(filepath.Join(dir, path), 0o700)
-		}
-		b, err := extension.Files.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(dir, path), b, 0o600)
-	})
-	return dir, err
+	dir := bridge.UnpackedDir(chrome.Home())
+	return dir, extension.Write(dir)
 }
 
 func printExtStatus(st bridge.Status, profile string) {
@@ -167,19 +173,42 @@ func printExtStatus(st bridge.Status, profile string) {
 		_ = printJSON(st)
 		return
 	}
-	paired := "not paired ('oko ext pair')"
+	paired := "not paired ('oko ext pair -p " + profile + "')"
 	if st.Paired {
 		paired = "paired with " + st.Origin
+		if st.Profile != profile {
+			paired += " (the only paired Chrome profile, which is oko -p " + st.Profile + ")"
+		}
 	}
 	link := "extension not connected"
 	if st.Connected {
 		link = "extension connected (" + st.Version + ", " + st.Browser + ")"
+		switch {
+		case st.ExtBuild == "":
+			link += ", an extension from before builds: reload it once at chrome://extensions"
+		case st.ExtBuild != "source" && st.Build != "" && st.ExtBuild != st.Build:
+			link += ", build " + st.ExtBuild + " (oko carries " + st.Build + "; it reloads itself)"
+		}
 	}
 	newTabs := "may not open tabs"
 	if st.AllowNew {
 		newTabs = "may open its own tabs"
 	}
 	fmt.Fprintf(stdout, "profile %s: your Chrome via the oko extension\nbridge 127.0.0.1:%d (pid %d), %s, %s; oko %s\n", profile, st.Port, st.PID, paired, link, newTabs)
+	if len(st.Links) > 1 {
+		fmt.Fprintln(stdout, "paired Chrome profiles:")
+		for _, l := range st.Links {
+			state := "not connected"
+			if l.Connected {
+				state = fmt.Sprintf("connected (%s), tabs %d", l.Browser, l.Tabs)
+			}
+			mark := " "
+			if l.Name == st.Profile {
+				mark = "*"
+			}
+			fmt.Fprintf(stdout, " %s oko -p %s: %s\n", mark, l.Name, state)
+		}
+	}
 	if len(st.Tabs) == 0 {
 		fmt.Fprintln(stdout, "tabs handed to oko: none (click the oko icon on a tab → \"Give this tab to oko\")")
 		return
@@ -210,7 +239,10 @@ var extCmd = &cobra.Command{
 	Short: "Drive your own Chrome through the oko extension: pair, status, release, unpair",
 	Long: "The oko extension lets oko drive tabs of your everyday Chrome, which cannot be\n" +
 		"started with a debugging port. Pair once ('oko ext pair'), hand a tab over in the\n" +
-		"extension popup, then use any command with -p mine.",
+		"extension popup, then use any command with -p mine.\n\n" +
+		"Several Chrome profiles at once: pair each under its own oko profile\n" +
+		"('oko ext pair -p work' in the other Chrome profile), then -p work drives that one.\n" +
+		"With a single paired Chrome profile every extension profile name reaches it.",
 }
 
 var extPairCmd = &cobra.Command{
@@ -236,7 +268,7 @@ var extPairCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		c, err := extClient()
+		c, err := extClient(extProfileName(cmd))
 		if err != nil {
 			return err
 		}
@@ -249,7 +281,7 @@ var extPairCmd = &cobra.Command{
 		}
 		fmt.Fprintf(stdout, "pairing code: %s   (valid 10 minutes, works once)\n\n", code)
 		fmt.Fprintf(stdout, "1. Once: chrome://extensions → Developer mode → Load unpacked → %s\n", dir)
-		fmt.Fprintf(stdout, "2. Click the oko icon in the toolbar, type the code, press Pair (port %d).\n", c.Port)
+		fmt.Fprintf(stdout, "2. In the Chrome profile 'oko -p %s' should drive: click the oko icon, type the code, press Pair (port %d).\n", p.Name, c.Port)
 		fmt.Fprintf(stdout, "3. On a tab oko may drive: oko icon → \"Give this tab to oko\". Then: oko -p %s snap\n", p.Name)
 		if extNoWait {
 			return nil
@@ -262,7 +294,7 @@ var extPairCmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
-			if !st.CodeOpen && st.Paired && st.Connected {
+			if !st.CodeOpen && st.Profile == p.Name && st.Paired && st.Connected {
 				fmt.Fprintf(stdout, "paired: %s (%s). Profile %s now drives your Chrome.\n", st.Origin, st.Browser, p.Name)
 				return nil
 			}
@@ -281,7 +313,7 @@ var extStatusCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		c, err := extClient()
+		c, err := extClient(extProfileName(cmd))
 		if err != nil {
 			return err
 		}
@@ -302,7 +334,7 @@ var extReleaseCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		c, err := extClient()
+		c, err := extClient(extProfileName(cmd))
 		if err != nil {
 			return err
 		}
@@ -321,7 +353,7 @@ var extUnpairCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		c, err := extClient()
+		c, err := extClient(extProfileName(cmd))
 		if err != nil {
 			return err
 		}
@@ -344,7 +376,7 @@ var extStopCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		ran, err := stopExtension(ctx)
+		ran, err := stopExtension(ctx, extProfileName(cmd), true)
 		if err != nil {
 			return err
 		}

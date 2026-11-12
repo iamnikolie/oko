@@ -6,14 +6,62 @@ let forcePair = false;
 let shownEye = '';
 const favicons = new Map(); // tabId -> favIconUrl
 
+// Chrome's words for "the extension's background part is not there": its
+// service worker did not start or was stopped mid-call.
+const WORKER_DOWN = /Receiving end does not exist|Could not establish connection|Extension context invalidated|message port closed|no answer from the extension/i;
+
+class WorkerDown extends Error {}
+
 async function call(msg) {
-  const r = await chrome.runtime.sendMessage(msg);
-  if (!r || !r.ok) throw new Error(r ? r.error : 'no answer from the extension');
+  let r;
+  for (let i = 0; ; i++) {
+    try {
+      r = await chrome.runtime.sendMessage(msg);
+      if (r !== undefined) break;
+      throw new Error('no answer from the extension');
+    } catch (e) {
+      if (!WORKER_DOWN.test(String(e && e.message || e))) throw e;
+      // A worker that is just starting answers a moment later.
+      if (i >= 2) throw new WorkerDown();
+      await new Promise((ok) => setTimeout(ok, 400));
+    }
+  }
+  if (!r.ok) throw new Error(r.error);
   return r.state;
 }
 
+// notice shows what is wrong and the one thing to do; button is [label, action].
+function notice(what, todo, button) {
+  $('notice').hidden = !what;
+  $('notice-what').textContent = what || '';
+  $('notice-do').textContent = todo || '';
+  $('notice-btn').hidden = !button;
+  if (button) {
+    $('notice-btn').textContent = button[0];
+    $('notice-btn').onclick = button[1];
+  }
+}
+
+function workerDown() {
+  notice('oko’s background part is not running, so this window cannot reach it.',
+    'Restart oko here; your pairing stays.', ['Restart oko', () => chrome.runtime.reload()]);
+  for (const id of ['cur-sec', 'held-sec', 'new-sec', 'pairing', 'untrusted', 'replaced', 'repair']) $(id).hidden = true;
+  $('link-label').textContent = 'not running';
+  $('link').className = 'state bad';
+  setEye('half');
+}
+
+// plain turns Chrome's own error texts into what they mean.
+function plain(m) {
+  if (/No tab with id/i.test(m)) return 'That tab is gone.';
+  if (/Cannot access a chrome|chrome:\/\/ URL|cannot be scripted/i.test(m)) return 'Chrome does not let extensions drive this page.';
+  if (/Failed to fetch|NetworkError|ERR_CONNECTION_REFUSED/i.test(m)) return 'oko’s bridge is not running: run any oko -p mine command in a terminal.';
+  return m;
+}
+
 function showError(e) {
-  $('error').textContent = e ? String(e.message || e) : '';
+  if (e instanceof WorkerDown) return workerDown();
+  $('error').textContent = e ? plain(String(e.message || e)) : '';
   $('error').hidden = !e;
 }
 
@@ -73,9 +121,21 @@ function render(s) {
   setEye(s.link === 'on' && curHeld ? 'held' : eye);
 
   const untrusted = s.link === 'untrusted';
-  $('untrusted').hidden = !untrusted;
+  const replaced = untrusted && s.linkCause === 'key';
+  $('untrusted').hidden = !untrusted || replaced;
+  $('replaced').hidden = !replaced;
+  $('replaced-held').hidden = !(replaced && s.dropped);
+  $('replaced-name').textContent = s.profile ? 'oko -p ' + s.profile : 'this profile';
+  $('replaced-cmd').textContent = s.profile ? 'oko ext pair -p ' + s.profile : 'oko ext pair';
+  // Which oko profile drives this Chrome profile: with several paired, the
+  // commands for this one take -p <name>.
+  $('who').textContent = s.profile ? 'This Chrome profile is oko -p ' + s.profile + '.' : '';
+  $('who').hidden = !s.profile || s.link !== 'on';
   if (s.link === 'refused' && s.linkError) showError(s.linkError);
   $('untrusted-held').hidden = !(untrusted && s.dropped);
+  if (s.buildNote) notice('This oko extension is out of date.', s.buildNote);
+  else if (s.link === 'off') notice('oko’s bridge is not running.', 'Run any oko -p mine command in a terminal; this extension connects by itself.');
+  else notice('');
   const dropped = untrusted ? (s.linkError || '').replace(/^bridge not trusted:\s*/, '') : '';
   $('untrusted-why').textContent = dropped;
   $('untrusted-why').hidden = !dropped;

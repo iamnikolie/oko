@@ -124,7 +124,7 @@ func TestExtLinkRejectsBadFrames(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newTestBridge(t)
-			code, _ := b.srv.pair.NewCode()
+			code, _ := b.srv.pair.NewCode(DefaultName)
 			key, pe, _, err := extPair(t, b, testOrigin, code)
 			if err != nil {
 				t.Fatal(err)
@@ -134,7 +134,7 @@ func TestExtLinkRejectsBadFrames(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitUntil(t, func() bool { return b.srv.Status().Connected })
+			waitUntil(t, func() bool { return b.srv.Status(DefaultName).Connected })
 			frames := tc.frames(e)
 			for _, f := range frames {
 				if err := websocket.Message.Send(e.ws, f); err != nil {
@@ -146,8 +146,8 @@ func TestExtLinkRejectsBadFrames(t *testing.T) {
 			if err := websocket.Message.Receive(e.ws, &rest); err == nil {
 				t.Fatalf("link still open, got %q", rest)
 			}
-			waitUntil(t, func() bool { return !b.srv.Status().Connected })
-			for _, tab := range b.srv.Status().Tabs {
+			waitUntil(t, func() bool { return !b.srv.Status(DefaultName).Connected })
+			for _, tab := range b.srv.Status(DefaultName).Tabs {
 				if strings.Contains(tab.URL, "injected") {
 					t.Fatalf("bridge acted on a bad frame: %+v", tab)
 				}
@@ -161,15 +161,15 @@ func TestExtLinkRejectsBadFrames(t *testing.T) {
 // accepts the extension's sealed answers.
 func TestExtLinkFramesBothWays(t *testing.T) {
 	b := newTestBridge(t)
-	code, _ := b.srv.pair.NewCode()
+	code, _ := b.srv.pair.NewCode(DefaultName)
 	_, e, _, err := extPair(t, b, testOrigin, code)
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, func() bool { return b.srv.Status().Connected })
+	waitUntil(t, func() bool { return b.srv.Status(DefaultName).Connected })
 	done := make(chan error, 1)
 	go func() {
-		_, err := b.srv.extCall(context.Background(), extReq{Op: "releaseAll"})
+		_, err := b.srv.hub(DefaultName).extCall(context.Background(), extReq{Op: "releaseAll"})
 		done <- err
 	}()
 	_ = e.ws.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -183,7 +183,7 @@ func TestExtLinkFramesBothWays(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("sealed answer refused: %v", err)
 	}
-	b.srv.dropExt("unpaired")
+	b.srv.hub(DefaultName).dropExt("unpaired")
 	var m map[string]string
 	if err := e.recv(&m); err != nil || m["type"] != "refused" {
 		t.Fatalf("refusal: %v %v", m, err)

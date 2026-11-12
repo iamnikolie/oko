@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iamnikolie/oko/extension"
 	"golang.org/x/net/websocket"
 )
 
@@ -36,19 +37,42 @@ type Tab struct {
 	Own bool `json:"own"`
 }
 
-// Status is what 'oko ext status' and 'oko status' show.
+// Status is what 'oko ext status' and 'oko status' show: the bridge, and the
+// oko profile Profile asked about (its pairing, link and tabs).
 type Status struct {
 	Port      int    `json:"port"`
 	PID       int    `json:"pid"`
+	Profile   string `json:"profile"`
 	Paired    bool   `json:"paired"`
 	Origin    string `json:"origin,omitempty"`
 	CodeOpen  bool   `json:"code_open"`
+	CodeFor   string `json:"code_for,omitempty"`
 	Connected bool   `json:"connected"`
-	Version   string `json:"extension_version,omitempty"`
-	Browser   string `json:"browser,omitempty"`
-	AllowNew  bool   `json:"allow_new_tabs"`
-	Tabs      []Tab  `json:"tabs"`
-	Clients   int    `json:"clients"`
+	// Ready: connected and the extension has reported its tabs; until then
+	// the tab list may be empty only because it has not arrived yet.
+	Ready   bool   `json:"ready"`
+	Version string `json:"extension_version,omitempty"`
+	// Build is the build of the extension files this bridge carries;
+	// ExtBuild the build the connected extension runs (see extension.Build).
+	Build    string `json:"build"`
+	ExtBuild string `json:"extension_build,omitempty"`
+	Browser  string `json:"browser,omitempty"`
+	AllowNew bool   `json:"allow_new_tabs"`
+	Tabs     []Tab  `json:"tabs"`
+	Clients  int    `json:"clients"` // oko commands attached, every profile
+	// Links is every paired profile.
+	Links []Link `json:"links"`
+}
+
+// Link is one paired oko profile (a Chrome profile with the extension).
+type Link struct {
+	Name      string    `json:"name"`
+	Connected bool      `json:"connected"`
+	Version   string    `json:"extension_version,omitempty"`
+	Browser   string    `json:"browser,omitempty"`
+	ExtBuild  string    `json:"extension_build,omitempty"`
+	Tabs      int       `json:"tabs"`
+	PairedAt  time.Time `json:"paired_at"`
 }
 
 // Server is the bridge between oko commands and the extension.
@@ -56,19 +80,15 @@ type Server struct {
 	port   int
 	secret string
 	pair   *Pairing
+	// unpacked is the folder the extension loads from; the bridge names it
+	// to an extension that runs another build.
+	unpacked string
 
-	mu        sync.Mutex
-	ext       *extConn
-	tabs      map[int]*Tab
-	allowNew  bool
-	version   string
-	product   string
-	userAgent string
-	clients   map[*cdpClient]bool
-	sessions  map[string]*vsession // virtual session id → session
-	children  map[string]int       // child session id (frames, workers) → tab id
-	frames    map[string]frameRef  // child target id → where it hangs
-	nextSess  int
+	mu sync.Mutex
+	// hubs: one per paired oko profile, each with its own extension link,
+	// tabs and client sessions, so several Chrome profiles are driven at
+	// the same time without taking each other's place.
+	hubs map[string]*hub
 
 	// CLI authentication: pending handshakes by bridge nonce, and tickets.
 	authPending map[string]pendingAuth
@@ -95,11 +115,7 @@ const (
 func NewServer(port int, secret string, pair *Pairing) *Server {
 	return &Server{
 		port: port, secret: secret, pair: pair,
-		tabs:     map[int]*Tab{},
-		clients:  map[*cdpClient]bool{},
-		sessions: map[string]*vsession{},
-		children: map[string]int{},
-		frames:   map[string]frameRef{},
+		hubs: map[string]*hub{},
 
 		authPending: map[string]pendingAuth{},
 		tickets:     map[string]time.Time{},
@@ -259,6 +275,7 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		Proof string `json:"proof"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	profile := requestProfile(r)
 	switch strings.TrimPrefix(r.URL.Path, "/control/") {
 	case "auth/start":
 		res, err := s.authStart(body.Nonce)
@@ -275,18 +292,23 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		}
 		write(res, nil)
 	case "status":
-		write(s.Status(), nil)
+		write(s.Status(profile), nil)
 	case "pair":
-		code, err := s.pair.NewCode()
+		code, err := s.pair.NewCode(profile)
 		write(map[string]string{"code": code}, err)
 	case "unpair":
-		err := s.pair.Unpair()
-		s.dropExt("unpaired")
+		// By the exact name: never another profile's pairing by fallback.
+		if _, ok := s.pair.Get(profile); !ok {
+			write(nil, errors.New("oko profile "+profile+" is not paired"))
+			return
+		}
+		err := s.pair.Unpair(profile)
+		s.hub(profile).dropExt("unpaired")
 		write(map[string]bool{"ok": true}, err)
 	case "release":
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		_, err := s.extCall(ctx, extReq{Op: "releaseAll"})
+		_, err := s.hub(s.pair.Resolve(profile)).extCall(ctx, extReq{Op: "releaseAll"})
 		write(map[string]bool{"ok": err == nil}, err)
 	case "stop":
 		write(map[string]bool{"ok": true}, nil)
@@ -299,24 +321,82 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Status reports pairing, the extension link and the tabs oko may drive.
-func (s *Server) Status() Status {
+// Status reports, for the oko profile name, its pairing, its extension link
+// and the tabs it may drive, and every paired profile in short.
+func (s *Server) Status(name string) Status {
+	name = s.pair.Resolve(name)
+	open, codeFor := s.pair.CodeOpen()
+	st := Status{Port: s.port, PID: os.Getpid(), Profile: name, CodeOpen: open, CodeFor: codeFor, Build: extension.Build()}
+	if e, ok := s.pair.Get(name); ok {
+		st.Paired, st.Origin = true, e.Origin
+	}
+	h := s.hub(name)
+	h.mu.Lock()
+	st.Connected, st.Ready = h.ext != nil, h.ext != nil && h.tabsSeen
+	st.AllowNew, st.Version, st.Browser, st.ExtBuild = h.allowNew, h.version, h.product, h.extBuild
+	st.Tabs = h.tabListLocked()
+	h.mu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	st := Status{Port: s.port, PID: os.Getpid(), Origin: s.pair.Paired(), CodeOpen: s.pair.CodeOpen(),
-		Connected: s.ext != nil, AllowNew: s.allowNew, Version: s.version, Browser: s.product, Clients: len(s.clients),
-		Tabs: s.tabListLocked()}
-	st.Paired = st.Origin != ""
+	hubs := make([]*hub, 0, len(s.hubs))
+	for _, o := range s.hubs {
+		hubs = append(hubs, o)
+	}
+	s.mu.Unlock()
+	for _, o := range hubs {
+		o.mu.Lock()
+		st.Clients += len(o.clients)
+		o.mu.Unlock()
+	}
+	for _, e := range s.pair.All() {
+		l := Link{Name: e.Name, PairedAt: e.PairedAt}
+		h := s.hub(e.Name)
+		h.mu.Lock()
+		l.Connected, l.Version, l.Browser, l.ExtBuild, l.Tabs = h.ext != nil, h.version, h.product, h.extBuild, len(h.tabs)
+		h.mu.Unlock()
+		st.Links = append(st.Links, l)
+	}
 	return st
 }
 
-func (s *Server) tabListLocked() []Tab {
+// hub returns the hub of oko profile name, making it on first use.
+func (s *Server) hub(name string) *hub {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.hubs[name]
+	if h == nil {
+		h = newHub(name)
+		s.hubs[name] = h
+	}
+	return h
+}
+
+func (s *hub) tabListLocked() []Tab {
 	out := make([]Tab, 0, len(s.tabs))
 	for _, t := range s.tabs {
 		out = append(out, *t)
 	}
 	sortTabs(out)
 	return out
+}
+
+// tabList is the hub's handed-over tabs.
+func (s *hub) tabList() []Tab {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tabListLocked()
+}
+
+// requestProfile is the oko profile a CLI request is for: the X-Oko-Profile
+// header or the profile query parameter, else DefaultName.
+func requestProfile(r *http.Request) string {
+	p := r.Header.Get("X-Oko-Profile")
+	if p == "" {
+		p = r.URL.Query().Get("profile")
+	}
+	if !nameRe.MatchString(p) {
+		return DefaultName
+	}
+	return p
 }
 
 func sortTabs(ts []Tab) {

@@ -90,14 +90,16 @@ func (c *cdpClient) send(v interface{}) {
 
 func (s *Server) cdpHandler() websocket.Server {
 	return newWS(func(ws *websocket.Conn) {
+		// A command drives the Chrome profile paired for its oko profile.
+		h := s.hub(s.pair.Resolve(requestProfile(ws.Request())))
 		ctx, cancel := context.WithCancel(context.Background())
 		c := &cdpClient{ws: ws, ctx: ctx}
-		s.mu.Lock()
-		s.clients[c] = true
-		s.mu.Unlock()
+		h.mu.Lock()
+		h.clients[c] = true
+		h.mu.Unlock()
 		defer func() {
 			cancel()
-			s.dropClient(c)
+			h.dropClient(c)
 			_ = ws.Close()
 		}()
 		for {
@@ -109,12 +111,12 @@ func (s *Server) cdpHandler() websocket.Server {
 			if err := json.Unmarshal([]byte(raw), &req); err != nil {
 				continue
 			}
-			go s.handle(c, req)
+			go h.handle(c, req)
 		}
 	})
 }
 
-func (s *Server) handle(c *cdpClient, req cdpReq) {
+func (s *hub) handle(c *cdpClient, req cdpReq) {
 	var res json.RawMessage
 	var err error
 	if req.SessionID == "" {
@@ -147,7 +149,7 @@ var errNoTab = &cdpError{Code: -32000, Message: "no tab is handed to oko: click 
 	"\"Give this tab to oko\" (or allow oko to open its own tabs in the popup)"}
 
 // browserCall answers the browser-level part of CDP from the handed-over tabs.
-func (s *Server) browserCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
+func (s *hub) browserCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
 	var p struct {
 		TargetID   string `json:"targetId"`
 		SessionID  string `json:"sessionId"`
@@ -217,7 +219,7 @@ func (s *Server) browserCall(c *cdpClient, req cdpReq) (json.RawMessage, error) 
 			return nil, errExtOffline
 		}
 		if !allow {
-			if len(s.Status().Tabs) == 0 {
+			if len(s.tabList()) == 0 {
 				return nil, errNoTab
 			}
 			return nil, &cdpError{Code: -32000, Message: "oko may not open tabs in your Chrome: turn on \"Let oko open its own tabs\" " +
@@ -286,7 +288,7 @@ func randomID() string {
 	return s
 }
 
-func (s *Server) tabByTarget(id string) *Tab {
+func (s *hub) tabByTarget(id string) *Tab {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, t := range s.tabs {
@@ -301,7 +303,7 @@ func (s *Server) tabByTarget(id string) *Tab {
 // findFrame locates a child target (an out-of-process frame) of a handed-over
 // tab. Chrome reports those only to a session that auto-attaches, so the
 // bridge turns auto-attach on for the tabs and waits for the report.
-func (s *Server) findFrame(ctx context.Context, targetID string) (frameRef, bool) {
+func (s *hub) findFrame(ctx context.Context, targetID string) (frameRef, bool) {
 	lookup := func() (frameRef, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -312,7 +314,7 @@ func (s *Server) findFrame(ctx context.Context, targetID string) (frameRef, bool
 		return f, true
 	}
 	params, _ := json.Marshal(map[string]bool{"autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true})
-	for _, t := range s.Status().Tabs {
+	for _, t := range s.tabList() {
 		_, _ = s.extCall(ctx, extReq{Op: "cdp", TabID: t.TabID, Method: "Target.setAutoAttach", Params: params})
 	}
 	deadline := time.Now().Add(frameWait)
@@ -326,7 +328,7 @@ func (s *Server) findFrame(ctx context.Context, targetID string) (frameRef, bool
 }
 
 // sessionCall relays a per-tab command to the extension.
-func (s *Server) sessionCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
+func (s *hub) sessionCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
 	s.mu.Lock()
 	vs := s.sessions[req.SessionID]
 	childTab, isChild := s.children[req.SessionID]
@@ -354,7 +356,7 @@ func (s *Server) sessionCall(c *cdpClient, req cdpReq) (json.RawMessage, error) 
 
 // recordUndo remembers how to take back state a session set on the shared
 // attachment.
-func (s *Server) recordUndo(vs *vsession, method string, params, result json.RawMessage) {
+func (s *hub) recordUndo(vs *vsession, method string, params, result json.RawMessage) {
 	var p map[string]interface{}
 	_ = json.Unmarshal(params, &p)
 	s.mu.Lock()
@@ -389,7 +391,7 @@ var idleDisables = []string{"Network.disable", "Log.disable", "DOMSnapshot.disab
 	"Performance.disable", "Runtime.disable", "Page.disable"}
 
 // endSession undoes what the session left on the tab.
-func (s *Server) endSession(vs *vsession) {
+func (s *hub) endSession(vs *vsession) {
 	s.mu.Lock()
 	calls := make([]undoCall, 0, len(vs.undo))
 	for _, u := range vs.undo {
@@ -424,7 +426,7 @@ func (s *Server) endSession(vs *vsession) {
 }
 
 // dropClient ends every session of a client that went away.
-func (s *Server) dropClient(c *cdpClient) {
+func (s *hub) dropClient(c *cdpClient) {
 	s.mu.Lock()
 	delete(s.clients, c)
 	var gone []*vsession
@@ -443,7 +445,7 @@ func (s *Server) dropClient(c *cdpClient) {
 // routeEvent hands a CDP event from a tab to every client session on it.
 // Events of a child target (out-of-process frame) go to the client sessions
 // attached to that child, under their own session ids.
-func (s *Server) routeEvent(tabID int, child, method string, params json.RawMessage) {
+func (s *hub) routeEvent(tabID int, child, method string, params json.RawMessage) {
 	if child == "" {
 		var p struct {
 			SessionID  string `json:"sessionId"`
@@ -494,8 +496,9 @@ func (s *Server) routeEvent(tabID int, child, method string, params json.RawMess
 
 // updateTabs takes the extension's list of handed-over tabs and tells
 // clients what appeared, changed or went away.
-func (s *Server) updateTabs(list []Tab, allowNew bool) {
+func (s *hub) updateTabs(list []Tab, allowNew bool) {
 	s.mu.Lock()
+	s.tabsSeen = true
 	s.allowNew = allowNew
 	next := map[int]*Tab{}
 	var events []cdpEvent

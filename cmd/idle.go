@@ -118,7 +118,7 @@ func sweepOrphans(skip string) {
 // oko wrote when it started them (chrome.SignalOwned).
 func stopBrowser(ctx context.Context, p *chrome.Profile) (bool, error) {
 	if p.State.Extension {
-		return stopExtension(ctx)
+		return stopExtension(ctx, p.Name, false)
 	}
 	up := false
 	if ws, err := p.Endpoint(ctx); err == nil {

@@ -18,6 +18,33 @@ in the Chrome Web Store, it ships inside the oko binary, and it talks only to
 4. Click the oko eye, type the code, press **Pair**. `oko ext pair` prints
    `paired:` and exits; the eye opens.
 
+Keep **Developer mode** on: with it off Chrome disables an unpacked extension
+(and one that reloads itself to update never comes back).
+
+## Several Chrome profiles
+
+Chrome gives an unpacked extension the same id in every profile it is loaded
+into; oko tells the copies apart by an install id each one makes for itself,
+and keeps one pairing and one link per Chrome profile, all at the same time.
+Name each Chrome profile with an oko profile when you pair it:
+
+```sh
+oko ext pair              # in Chrome profile 1: becomes oko -p mine
+oko ext pair -p work      # in Chrome profile 2 (Load unpacked the same folder there too)
+oko -p mine snap          # tabs given in profile 1
+oko -p work snap          # tabs given in profile 2
+oko ext status            # every paired Chrome profile, * = the one -p names
+```
+
+Pairing a profile name again from another Chrome profile moves that name
+there; the Chrome profile that had it says so in its popup ("This Chrome
+profile's pairing with oko no longer works") and stops retrying until you pair
+it again. With only one Chrome profile paired, every extension profile name
+reaches it, so the single-profile flow (`-p mine`) is unchanged. The popup
+shows which oko profile a Chrome profile is ("This Chrome profile is oko -p
+work"). `oko -p work down` gives back work's tabs and keeps the bridge for the
+others; `oko ext stop` stops it for all.
+
 ## Use
 
 - On a tab oko may drive: oko icon → **Give this tab to oko**. On that tab the
@@ -30,6 +57,11 @@ in the Chrome Web Store, it ships inside the oko binary, and it talks only to
   security check, or pairing was refused. A closed link lets go of every tab;
   the extension reconnects by itself, then give the tabs again. If it keeps
   happening, pair again with a fresh code.
+- The popup says in plain words what is wrong and the one thing to do: the
+  bridge is not running (run any `oko -p mine` command), this Chrome profile's
+  pairing no longer works (pair it again), the extension is out of date, or
+  its background part is not running (**Restart oko** right there; the pairing
+  stays).
 - Then any command with `-p mine`: `oko -p mine snap`, `oko -p mine click e12`, …
 - oko sees only the tabs you gave it. To let it open tabs of its own, turn on
   **Let oko open its own tabs** in the popup; those tabs land in an orange
@@ -48,21 +80,46 @@ in the Chrome Web Store, it ships inside the oko binary, and it talks only to
 
 ## Roll back
 
-1. `oko ext unpair` (the bridge forgets the extension's token).
+1. `oko ext unpair` (or `-p work`: the bridge forgets that Chrome profile's key).
 2. `chrome://extensions` → oko → **Remove**.
 3. Optional: `rm -rf ~/.oko/extension ~/.oko/profiles/mine`.
 
 ## Updating
 
-1. Update oko (`brew upgrade oko`, a new release binary, or `make install`).
-2. `oko ext path` writes the new extension files over
-   `~/.oko/extension/unpacked`.
-3. `chrome://extensions` → the oko card → the circular reload arrow. Do not
-   skip it: Chrome reads the popup from disk each time it opens, but keeps the
-   old service worker and toolbar icon until the reload, so the two halves
-   disagree. The card shows the new version once it took.
-4. Only when the pairing protocol changed (0.1 → 0.2): the popup says "pairing
-   refused"; run `oko ext pair` and type the new code.
+Update oko (`brew upgrade oko`, a new release binary, or `make install`).
+That is all from 0.3 on:
+
+1. The next oko command on an extension profile replaces a bridge from another
+   oko build (when no command is using it), and the new bridge writes its
+   extension files into `~/.oko/extension/unpacked` — only the files that
+   changed, each in one rename, never half-written under a running extension.
+2. Every extension file set has a build hash (`build.js`, written by oko). After
+   the handshake the bridge names its build; an extension that runs another
+   one and finds that build in its folder reloads itself
+   (`chrome.runtime.reload()`), in every Chrome profile, once. If the folder
+   is not the one oko writes, or the reload did not take within ten minutes,
+   the popup says so instead and names the one thing to do.
+3. `oko ext status` shows a connected extension of another build until it has
+   reloaded.
+
+Once, from 0.2 (an extension from before builds cannot reload itself):
+`chrome://extensions` → the oko card → the circular reload arrow, in each
+Chrome profile that has oko. Chrome keeps the old service worker until then.
+
+## Why it used to drop off (fixed in 0.3)
+
+- Large answers closed the link: Chrome splits a big websocket message
+  (a screenshot, a large DOM or `eval` result) into fragments, and the bridge
+  read each fragment as a message, so the frame check failed ("a frame failed
+  authentication") and the link closed. The bridge now reads whole messages.
+- Two Chrome profiles took turns: the same extension in two profiles has one
+  id, and the bridge kept one pairing, so pairing one profile broke the other
+  ("handshake: no answer" every 30 s). Now each Chrome profile has its own
+  pairing and link.
+- `oko ext pair` rewrote the loaded folder in place; Chrome reads
+  `background.js` from it whenever it restarts the worker, and a half-written
+  file left the popup with "Receiving end does not exist". Files are now
+  replaced whole, and the popup can restart oko itself.
 
 ## Build and develop
 
@@ -70,7 +127,9 @@ The extension is plain JavaScript with no build step (MV3, ES modules):
 `manifest.json`, `background.js` (service worker: pairing, the authenticated
 link to the bridge, `chrome.debugger` per handed-over tab, toolbar icon),
 `protocol.js` (HMAC/ECDH/channel), `cdp-policy.json` (the CDP allow-list, also
-read by the bridge), `popup.*`, `restricted.js`, `icons/`. `embed.go` embeds
+read by the bridge), `build.js` (`'source'` in the checkout; oko writes the
+build hash there, so an extension loaded from the checkout never reloads
+itself), `popup.*`, `restricted.js`, `icons/`. `embed.go` embeds
 these files in the oko binary; the bridge side is `internal/bridge`, the CLI
 side `cmd/ext.go`.
 
@@ -86,14 +145,18 @@ A new file under `extension/` must also be listed in the `go:embed` line of
 `embed.go`. A new CDP method a command needs goes into `cdp-policy.json`
 (`client` for oko commands, `bridge` for the bridge's own calls), never as a
 wildcard. Bump `version` in `manifest.json` when the extension's behaviour
-changes; `chrome://extensions` and `oko ext status` show it.
+changes; `chrome://extensions` and `oko ext status` show it. The build hash
+changes by itself with any file.
 
 The e2e tests load the unpacked extension into a throwaway headless Chrome
 with a temporary profile (`--use-mock-keychain --password-store=basic`, so
 the macOS keychain is never touched), pair it with a bridge on a free port and
 drive it: real commands on handed-over tabs, the CDP boundary, impersonation
-and relayed-frame attacks, release paths. `$OKO_EXT_CHROME` picks another
-Chrome binary.
+and relayed-frame attacks, release paths, large answers, two Chrome profiles
+at once, self-update, a dead worker. The harness turns Developer mode on in
+the throwaway profile (as a user who loads unpacked has it), so a
+self-reloading extension comes back. `$OKO_EXT_CHROME` picks another Chrome
+binary.
 
 To look at the popup without Chrome APIs, open `popup.html` over a local HTTP
 server with a stub `chrome` object (`chrome.runtime.sendMessage` resolving to
@@ -104,7 +167,7 @@ server with a stub `chrome` object (`chrome.runtime.sendMessage` resolving to
 
 - Both sides prove themselves on every connection, the bridge first: an HMAC
   challenge-response with a key both derived during pairing (ECDH + the
-  one-time code). The key never crosses the socket. Something else listening
+  one-time code), one key per Chrome profile. The key never crosses the socket. Something else listening
   on the port gets only random nonces, and the popup shows "link
   closed".
 - After that every message, both ways, carries a counter and an HMAC under a
