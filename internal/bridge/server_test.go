@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/go-rod/rod/lib/cdp"
+	"github.com/iamnikolie/oko/extension"
 	"golang.org/x/net/websocket"
 )
 
@@ -30,18 +31,41 @@ type testBridge struct {
 	srv    *Server
 	port   int
 	secret string
+	// exited is closed when the bridge would have ended its process.
+	exited chan struct{}
 }
 
-func newTestBridge(t *testing.T) *testBridge {
+func newTestBridge(t *testing.T) *testBridge { return newWrappedBridge(t, nil) }
+
+// newWrappedBridge serves the bridge's handler through wrap (nil: as is), to
+// hold or rewrite answers on their way to the CLI.
+func newWrappedBridge(t *testing.T, wrap func(http.Handler) http.Handler) *testBridge {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	srv := NewServer(port, "s3cret-s3cret-s3cret-s3cret-s3cret", LoadPairing(filepath.Join(t.TempDir(), "paired.json")))
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = ln.Close() })
-	return &testBridge{t: t, srv: srv, port: port, secret: srv.secret}
+	b := &testBridge{t: t, srv: srv, port: port, secret: srv.secret, exited: make(chan struct{})}
+	var once sync.Once
+	srv.exit = func() { once.Do(func() { close(b.exited) }) }
+	h := srv.Handler()
+	if wrap != nil {
+		h = wrap(h)
+	}
+	hs := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = hs.Serve(ln) }()
+	t.Cleanup(func() { _ = hs.Close() })
+	return b
+}
+
+func (b *testBridge) hasExited() bool {
+	select {
+	case <-b.exited:
+		return true
+	default:
+		return false
+	}
 }
 
 func (b *testBridge) client() *Client { return &Client{Port: b.port, secret: b.secret} }
@@ -149,8 +173,14 @@ func (e *fakeExt) tabs(t *testing.T, allowNew bool, tabs ...Tab) {
 
 var errBridgeProof = fmt.Errorf("bridge proof did not check out")
 
-// extPair plays the extension's side of pairing (extension/protocol.js).
+// extPair plays the extension's side of pairing (extension/protocol.js), as
+// the install installA.
 func extPair(t *testing.T, b *testBridge, origin, code string) ([]byte, *fakeExt, map[string]string, error) {
+	t.Helper()
+	return extPairAs(t, b, origin, code, installA)
+}
+
+func extPairAs(t *testing.T, b *testBridge, origin, code, install string) ([]byte, *fakeExt, map[string]string, error) {
 	t.Helper()
 	priv, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
@@ -158,7 +188,7 @@ func extPair(t *testing.T, b *testBridge, origin, code string) ([]byte, *fakeExt
 	}
 	pubExt := hex.EncodeToString(priv.PublicKey().Bytes())
 	nonce, _ := randomHex(16)
-	e, reply := dialExt(t, b, origin, map[string]string{"type": "pair", "pub": pubExt, "nonce": nonce, "version": "test", "product": "Chrome/1"})
+	e, reply := dialExt(t, b, origin, map[string]string{"type": "pair", "pub": pubExt, "nonce": nonce, "install": install, "version": "test", "product": "Chrome/1"})
 	if reply["type"] != "pair-challenge" {
 		return nil, e, reply, fmt.Errorf("pair: %v", reply)
 	}
@@ -179,14 +209,21 @@ func extPair(t *testing.T, b *testBridge, origin, code string) ([]byte, *fakeExt
 		return nil, e, final, fmt.Errorf("confirm: %v", final)
 	}
 	e.ch = newChannel(key, origin, nonce, reply["nonce"], false)
+	e.expectBuild(t)
 	return key, e, final, nil
 }
 
-// extHello plays a returning extension: it checks the bridge's proof first.
+// extHello plays a returning extension (install installA): it checks the
+// bridge's proof first.
 func extHello(t *testing.T, b *testBridge, origin string, key []byte) (*fakeExt, map[string]string, error) {
 	t.Helper()
+	return extHelloAs(t, b, origin, key, installA)
+}
+
+func extHelloAs(t *testing.T, b *testBridge, origin string, key []byte, install string) (*fakeExt, map[string]string, error) {
+	t.Helper()
 	nonce, _ := randomHex(16)
-	e, reply := dialExt(t, b, origin, map[string]string{"type": "hello", "nonce": nonce, "version": "test", "product": "Chrome/1"})
+	e, reply := dialExt(t, b, origin, map[string]string{"type": "hello", "nonce": nonce, "install": install, "version": "test", "product": "Chrome/1"})
 	if reply["type"] != "challenge" {
 		return e, reply, fmt.Errorf("hello: %v", reply)
 	}
@@ -198,7 +235,20 @@ func extHello(t *testing.T, b *testBridge, origin string, key []byte) (*fakeExt,
 		return e, final, fmt.Errorf("auth: %v", final)
 	}
 	e.ch = newChannel(key, origin, nonce, reply["nonce"], false)
+	e.expectBuild(t)
 	return e, final, nil
+}
+
+// expectBuild reads the bridge's first sealed frame: the extension build oko
+// carries, which a stale extension reloads itself for.
+func (e *fakeExt) expectBuild(t *testing.T) {
+	t.Helper()
+	_ = e.ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	defer func() { _ = e.ws.SetReadDeadline(time.Time{}) }()
+	var m map[string]string
+	if err := e.recv(&m); err != nil || m["type"] != "build" || m["build"] != extension.Build() {
+		t.Fatalf("first frame: %v %v, want the build %s", m, err, extension.Build())
+	}
 }
 
 func (e *fakeExt) exchange(t *testing.T, msg map[string]string) map[string]string {
@@ -218,7 +268,7 @@ func (e *fakeExt) exchange(t *testing.T, msg map[string]string) map[string]strin
 // paired returns a connected, paired fake extension.
 func paired(t *testing.T, b *testBridge) *fakeExt {
 	t.Helper()
-	code, err := b.srv.pair.NewCode()
+	code, err := b.srv.pair.NewCode(DefaultName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +277,7 @@ func paired(t *testing.T, b *testBridge) *fakeExt {
 		t.Fatal(err)
 	}
 	go e.serve()
-	waitUntil(t, func() bool { return b.srv.Status().Connected })
+	waitUntil(t, func() bool { return b.srv.Status(DefaultName).Connected })
 	return e
 }
 
@@ -402,7 +452,7 @@ func TestExtensionAuth(t *testing.T) {
 	if _, r, err := extHello(t, b, testOrigin, make([]byte, 32)); err == nil || r["type"] != "refused" || !strings.Contains(r["reason"], "not paired") {
 		t.Fatalf("unpaired hello: %v %v", r, err)
 	}
-	code, _ := b.srv.pair.NewCode()
+	code, _ := b.srv.pair.NewCode(DefaultName)
 	if _, _, r, err := extPair(t, b, "https://evil.example", code); err == nil || r["type"] != "refused" {
 		t.Fatalf("pairing from a web origin: %v %v", r, err)
 	}
@@ -424,7 +474,7 @@ func TestExtensionAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved, _ := b.srv.pair.key(testOrigin); !bytes.Equal(saved, key) {
+	if saved, _, _ := b.srv.pair.lookup(testOrigin, installA); !bytes.Equal(saved.key(), key) {
 		t.Fatal("the two sides derived different keys")
 	}
 	if _, _, _, err := extPair(t, b, testOrigin, code); err == nil {
@@ -434,7 +484,7 @@ func TestExtensionAuth(t *testing.T) {
 		t.Fatalf("paired hello: %v %v", r, err)
 	}
 	// A second link (worker restart) replaces the first without harm.
-	if _, r, err := extHello(t, b, testOrigin, key); err != nil || !b.srv.Status().Connected {
+	if _, r, err := extHello(t, b, testOrigin, key); err != nil || !b.srv.Status(DefaultName).Connected {
 		t.Fatalf("second hello: %v %v", r, err)
 	}
 	if _, r, err := extHello(t, b, "chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", key); err == nil || r["type"] != "refused" {
@@ -448,7 +498,7 @@ func TestExtensionAuth(t *testing.T) {
 	// An extension that cannot prove the key is refused even after the
 	// bridge proved itself.
 	nonce, _ = randomHex(16)
-	e, r = dialExt(t, b, testOrigin, map[string]string{"type": "hello", "nonce": nonce})
+	e, r = dialExt(t, b, testOrigin, map[string]string{"type": "hello", "nonce": nonce, "install": installA})
 	if r["type"] != "challenge" {
 		t.Fatalf("challenge: %v", r)
 	}
@@ -487,7 +537,7 @@ func TestRelay(t *testing.T) {
 	}
 
 	e.tabs(t, false, Tab{TabID: 7, TargetID: "T7", URL: "https://a.example/", Title: "A"})
-	waitUntil(t, func() bool { return len(b.srv.Status().Tabs) == 1 })
+	waitUntil(t, func() bool { return len(b.srv.Status(DefaultName).Tabs) == 1 })
 	r, _ := c.call(t, "", "Target.getTargets", nil)
 	ti := r["targetInfos"].([]interface{})[0].(map[string]interface{})
 	if ti["targetId"] != "T7" || ti["type"] != "page" || ti["url"] != "https://a.example/" {
@@ -559,7 +609,7 @@ func TestRelay(t *testing.T) {
 	}
 	e.mu.Unlock()
 	e.tabs(t, true, Tab{TabID: 7, TargetID: "T7", URL: "https://a.example/", Title: "A"})
-	waitUntil(t, func() bool { return b.srv.Status().AllowNew })
+	waitUntil(t, func() bool { return b.srv.Status(DefaultName).AllowNew })
 	if r, err := c.call(t, "", "Target.createTarget", map[string]interface{}{"url": "about:blank", "background": true}); err != nil || r["targetId"] != "T9" {
 		t.Fatalf("create with opt-in: %v %v", r, err)
 	}
@@ -582,7 +632,7 @@ func TestRelay(t *testing.T) {
 	r, _ = c.call(t, "", "Target.attachToTarget", map[string]interface{}{"targetId": "T7", "flatten": true})
 	sid = r["sessionId"].(string)
 	e.tabs(t, true)
-	waitUntil(t, func() bool { return len(b.srv.Status().Tabs) == 0 })
+	waitUntil(t, func() bool { return len(b.srv.Status(DefaultName).Tabs) == 0 })
 	if _, err := c.call(t, sid, "Runtime.evaluate", nil); err == nil {
 		t.Fatal("released tab still reachable")
 	}
@@ -604,7 +654,7 @@ func TestFrameTarget(t *testing.T) {
 	}
 	e.mu.Unlock()
 	e.tabs(t, false, Tab{TabID: 7, TargetID: "T7", URL: "https://a.example/"})
-	waitUntil(t, func() bool { return len(b.srv.Status().Tabs) == 1 })
+	waitUntil(t, func() bool { return len(b.srv.Status(DefaultName).Tabs) == 1 })
 	c := dialCDP(t, b)
 	r, err := c.call(t, "", "Target.attachToTarget", map[string]interface{}{"targetId": "FRAME1", "flatten": true})
 	if err != nil {

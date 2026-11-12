@@ -36,7 +36,7 @@ var upCmd = &cobra.Command{
 			return err
 		}
 		if p.State.Extension {
-			c, err := extClient()
+			c, err := extClient(p.Name)
 			if err != nil {
 				return err
 			}
@@ -183,7 +183,7 @@ var statusCmd = &cobra.Command{
 			return err
 		}
 		if p.State.Extension {
-			c, err := extClient()
+			c, err := extClient(p.Name)
 			if err != nil {
 				return err
 			}

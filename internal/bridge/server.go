@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iamnikolie/oko/extension"
 	"golang.org/x/net/websocket"
 )
 
@@ -36,19 +38,46 @@ type Tab struct {
 	Own bool `json:"own"`
 }
 
-// Status is what 'oko ext status' and 'oko status' show.
+// Status is what 'oko ext status' and 'oko status' show: the bridge, and the
+// oko profile Profile asked about (its pairing, link and tabs).
 type Status struct {
 	Port      int    `json:"port"`
 	PID       int    `json:"pid"`
+	Profile   string `json:"profile"`
 	Paired    bool   `json:"paired"`
 	Origin    string `json:"origin,omitempty"`
 	CodeOpen  bool   `json:"code_open"`
+	CodeFor   string `json:"code_for,omitempty"`
 	Connected bool   `json:"connected"`
-	Version   string `json:"extension_version,omitempty"`
-	Browser   string `json:"browser,omitempty"`
-	AllowNew  bool   `json:"allow_new_tabs"`
-	Tabs      []Tab  `json:"tabs"`
-	Clients   int    `json:"clients"`
+	// Ready: connected and the extension has reported its tabs; until then
+	// the tab list may be empty only because it has not arrived yet.
+	Ready   bool   `json:"ready"`
+	Version string `json:"extension_version,omitempty"`
+	// Build is the build of the extension files this bridge carries;
+	// ExtBuild the build the connected extension runs (see extension.Build).
+	Build    string `json:"build"`
+	ExtBuild string `json:"extension_build,omitempty"`
+	Browser  string `json:"browser,omitempty"`
+	AllowNew bool   `json:"allow_new_tabs"`
+	Tabs     []Tab  `json:"tabs"`
+	Clients  int    `json:"clients"` // oko commands attached, every profile
+	// Replace: this bridge takes /control/replace, so a newer oko can swap
+	// it out only while it is idle (see Server.replace). A bridge without it
+	// is never stopped by Ensure.
+	Replace bool `json:"replace"`
+	// Links is every paired profile.
+	Links []Link `json:"links"`
+}
+
+// Link is one paired oko profile (a Chrome profile with the extension).
+type Link struct {
+	Name      string    `json:"name"`
+	Connected bool      `json:"connected"`
+	Version   string    `json:"extension_version,omitempty"`
+	Browser   string    `json:"browser,omitempty"`
+	ExtBuild  string    `json:"extension_build,omitempty"`
+	Tabs      int       `json:"tabs"`
+	PairedAt  time.Time `json:"paired_at"`
 }
 
 // Server is the bridge between oko commands and the extension.
@@ -56,23 +85,29 @@ type Server struct {
 	port   int
 	secret string
 	pair   *Pairing
+	// unpacked is the folder the extension loads from; the bridge names it
+	// to an extension that runs another build.
+	unpacked string
 
-	mu        sync.Mutex
-	ext       *extConn
-	tabs      map[int]*Tab
-	allowNew  bool
-	version   string
-	product   string
-	userAgent string
-	clients   map[*cdpClient]bool
-	sessions  map[string]*vsession // virtual session id → session
-	children  map[string]int       // child session id (frames, workers) → tab id
-	frames    map[string]frameRef  // child target id → where it hangs
-	nextSess  int
+	mu sync.Mutex
+	// hubs: one per paired oko profile, each with its own extension link,
+	// tabs and client sessions, so several Chrome profiles are driven at
+	// the same time without taking each other's place.
+	hubs map[string]*hub
 
 	// CLI authentication: pending handshakes by bridge nonce, and tickets.
 	authPending map[string]pendingAuth
 	tickets     map[string]time.Time // ticket → expiry
+
+	// attached counts /cdp connections from the moment they are admitted
+	// (before the websocket handshake) until they close. draining is set by
+	// a replacement that found none: from then on no command is admitted
+	// and the process ends. Both under mu, so a replacement and an
+	// admission never miss each other.
+	attached int
+	draining bool
+	// exit ends the process after a stop or replacement (tests swap it).
+	exit func()
 }
 
 type pendingAuth struct {
@@ -95,14 +130,11 @@ const (
 func NewServer(port int, secret string, pair *Pairing) *Server {
 	return &Server{
 		port: port, secret: secret, pair: pair,
-		tabs:     map[int]*Tab{},
-		clients:  map[*cdpClient]bool{},
-		sessions: map[string]*vsession{},
-		children: map[string]int{},
-		frames:   map[string]frameRef{},
+		hubs: map[string]*hub{},
 
 		authPending: map[string]pendingAuth{},
 		tickets:     map[string]time.Time{},
+		exit:        func() { os.Exit(0) },
 	}
 }
 
@@ -120,7 +152,7 @@ func (s *Server) Serve(ln net.Listener) error {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/ext", s.guard(false, s.extHandler()))
-	mux.Handle("/cdp/", s.guard(true, s.cdpHandler()))
+	mux.Handle("/cdp/", s.guard(true, s.admit(s.cdpHandler())))
 	mux.Handle("/control/", s.guard(true, http.HandlerFunc(s.control)))
 	return mux
 }
@@ -152,6 +184,54 @@ func (s *Server) guard(client bool, h http.Handler) http.Handler {
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// errDraining is what a command hears from a bridge on its way out.
+var errDraining = errors.New("the oko bridge is being replaced by a newer oko: run the command again")
+
+// admit counts a /cdp connection for its whole life, or refuses it once a
+// replacement has begun.
+func (s *Server) admit(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		if s.draining {
+			s.mu.Unlock()
+			http.Error(w, "oko bridge: "+errDraining.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		s.attached++
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			s.attached--
+			s.mu.Unlock()
+		}()
+		h.ServeHTTP(w, r)
+	})
+}
+
+// replace is the conditional stop a newer oko asks for: only this very
+// bridge (pid and build as the caller saw them in its status), only with no
+// command attached and no pairing code open. In one step under mu it then
+// starts draining, so a command arriving after the check is refused instead
+// of being cut off when the process ends.
+func (s *Server) replace(pid int, build string) error {
+	if pid != os.Getpid() || build != extension.Build() {
+		return errors.New("not the bridge the caller saw")
+	}
+	s.mu.Lock() // lock order: s.mu, then the pairing's own
+	defer s.mu.Unlock()
+	if open, _ := s.pair.CodeOpen(); open {
+		return errors.New("busy: a pairing code is open")
+	}
+	if s.draining {
+		return errors.New("already being replaced")
+	}
+	if s.attached > 0 {
+		return fmt.Errorf("busy: %d oko command(s) attached", s.attached)
+	}
+	s.draining = true
+	return nil
 }
 
 // ticketOK checks the ticket a CLI got from the handshake (header, or the
@@ -257,8 +337,11 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Nonce string `json:"nonce"`
 		Proof string `json:"proof"`
+		PID   int    `json:"pid"`
+		Build string `json:"build"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	profile := requestProfile(r)
 	switch strings.TrimPrefix(r.URL.Path, "/control/") {
 	case "auth/start":
 		res, err := s.authStart(body.Nonce)
@@ -275,48 +358,132 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		}
 		write(res, nil)
 	case "status":
-		write(s.Status(), nil)
+		write(s.Status(profile), nil)
 	case "pair":
-		code, err := s.pair.NewCode()
+		s.mu.Lock() // with replace: a code is opened before or refused after
+		var code string
+		err := errDraining
+		if !s.draining {
+			code, err = s.pair.NewCode(profile)
+		}
+		s.mu.Unlock()
 		write(map[string]string{"code": code}, err)
 	case "unpair":
-		err := s.pair.Unpair()
-		s.dropExt("unpaired")
+		// By the exact name: never another profile's pairing by fallback.
+		if _, ok := s.pair.Get(profile); !ok {
+			write(nil, errors.New("oko profile "+profile+" is not paired"))
+			return
+		}
+		err := s.pair.Unpair(profile)
+		s.hub(profile).dropExt("unpaired")
 		write(map[string]bool{"ok": true}, err)
 	case "release":
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		_, err := s.extCall(ctx, extReq{Op: "releaseAll"})
+		_, err := s.hub(s.pair.Resolve(profile)).extCall(ctx, extReq{Op: "releaseAll"})
 		write(map[string]bool{"ok": err == nil}, err)
 	case "stop":
 		write(map[string]bool{"ok": true}, nil)
-		go func() {
-			time.Sleep(100 * time.Millisecond)
-			os.Exit(0)
-		}()
+		s.exitSoon()
+	case "replace":
+		if err := s.replace(body.PID, body.Build); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		logf("replaced by a newer oko (extension build %s → another)", extension.Build())
+		write(map[string]bool{"ok": true}, nil)
+		s.exitSoon()
 	default:
 		http.NotFound(w, r)
 	}
 }
 
-// Status reports pairing, the extension link and the tabs oko may drive.
-func (s *Server) Status() Status {
+// exitSoon ends the process once the answer is out.
+func (s *Server) exitSoon() {
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		s.exit()
+	}()
+}
+
+// Status reports, for the oko profile name, its pairing, its extension link
+// and the tabs it may drive, and every paired profile in short.
+func (s *Server) Status(name string) Status {
+	name = s.pair.Resolve(name)
+	open, codeFor := s.pair.CodeOpen()
+	st := Status{Port: s.port, PID: os.Getpid(), Profile: name, CodeOpen: open, CodeFor: codeFor, Build: extension.Build(), Replace: true}
+	if e, ok := s.pair.Get(name); ok {
+		st.Paired, st.Origin = true, e.Origin
+	}
+	h := s.hub(name)
+	h.mu.Lock()
+	st.Connected, st.Ready = h.ext != nil, h.ext != nil && h.tabsSeen
+	st.AllowNew, st.Version, st.Browser, st.ExtBuild = h.allowNew, h.version, h.product, h.extBuild
+	st.Tabs = h.tabListLocked()
+	h.mu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	st := Status{Port: s.port, PID: os.Getpid(), Origin: s.pair.Paired(), CodeOpen: s.pair.CodeOpen(),
-		Connected: s.ext != nil, AllowNew: s.allowNew, Version: s.version, Browser: s.product, Clients: len(s.clients),
-		Tabs: s.tabListLocked()}
-	st.Paired = st.Origin != ""
+	hubs := make([]*hub, 0, len(s.hubs))
+	for _, o := range s.hubs {
+		hubs = append(hubs, o)
+	}
+	s.mu.Unlock()
+	for _, o := range hubs {
+		o.mu.Lock()
+		st.Clients += len(o.clients)
+		o.mu.Unlock()
+	}
+	for _, e := range s.pair.All() {
+		l := Link{Name: e.Name, PairedAt: e.PairedAt}
+		h := s.hub(e.Name)
+		h.mu.Lock()
+		l.Connected, l.Version, l.Browser, l.ExtBuild, l.Tabs = h.ext != nil, h.version, h.product, h.extBuild, len(h.tabs)
+		h.mu.Unlock()
+		st.Links = append(st.Links, l)
+	}
 	return st
 }
 
-func (s *Server) tabListLocked() []Tab {
+// hub returns the hub of oko profile name, making it on first use.
+func (s *Server) hub(name string) *hub {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.hubs[name]
+	if h == nil {
+		h = newHub(name)
+		s.hubs[name] = h
+	}
+	return h
+}
+
+func (s *hub) tabListLocked() []Tab {
 	out := make([]Tab, 0, len(s.tabs))
 	for _, t := range s.tabs {
 		out = append(out, *t)
 	}
 	sortTabs(out)
 	return out
+}
+
+// tabList is the hub's handed-over tabs.
+func (s *hub) tabList() []Tab {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tabListLocked()
+}
+
+// requestProfile is the oko profile a CLI request is for: the X-Oko-Profile
+// header or the profile query parameter, else DefaultName.
+func requestProfile(r *http.Request) string {
+	p := r.Header.Get("X-Oko-Profile")
+	if p == "" {
+		p = r.URL.Query().Get("profile")
+	}
+	if !nameRe.MatchString(p) {
+		return DefaultName
+	}
+	return p
 }
 
 func sortTabs(ts []Tab) {

@@ -6,6 +6,7 @@
 // authenticated both ways (protocol.js), and only the CDP methods in
 // cdp-policy.json reach a tab.
 import { restricted } from './restricted.js';
+import { BUILD } from './build.js';
 import policy from './cdp-policy.json' with { type: 'json' };
 import {
   hex, unhex, randomHex, validNonce, hmac, hmacHex, same, codeKey,
@@ -31,15 +32,31 @@ let trustedCh = null; // its frame channel
 let sendChain = Promise.resolve(); // frames go out in counter order
 let link = 'off'; // off | connecting | on | refused | unpaired | untrusted
 let linkError = '';
+let linkCause = ''; // why the link is untrusted: 'key' (the bridge holds another pairing) or ''
+let bridgeBuild = ''; // the build the bridge carries (see build.js)
+let okoProfile = ''; // the oko profile this Chrome profile is paired for (oko -p <name>)
+let buildNote = ''; // why this extension runs another build and cannot fix it itself
 let pingTimer = null;
 let pairWaiter = null;
 let retryMs = 1000;
 
 const info = () => ({
   version: chrome.runtime.getManifest().version,
+  build: BUILD,
   product: 'Chrome/' + ((navigator.userAgent.match(/Chrome\/([\d.]+)/) || [])[1] || '?'),
   userAgent: navigator.userAgent,
 });
+
+// installId tells this Chrome profile's copy of the extension from copies in
+// other profiles: an unpacked extension has the same id everywhere, and the
+// bridge keeps one pairing and one link per install.
+async function installId() {
+  const { install } = await chrome.storage.local.get('install');
+  if (install) return install;
+  const id = randomHex(16);
+  await chrome.storage.local.set({ install: id });
+  return id;
+}
 
 async function settings() {
   return chrome.storage.local.get({ key: '', port: DEFAULT_PORT, allowNew: false });
@@ -205,7 +222,12 @@ function send(msg) {
   }).catch(() => { /* socket gone */ });
 }
 
-async function connect() {
+// KEY_RETRY_MS: after the bridge could not prove this profile's pairing, or
+// refused it as not paired, the 30 s alarm tries again this rarely: neither
+// goes away by retrying. Opening the popup or pairing again tries at once.
+const KEY_RETRY_MS = 10 * 60 * 1000;
+
+async function connect(force = false) {
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
   const { key, port } = await settings();
   if (!key) {
@@ -213,7 +235,61 @@ async function connect() {
     paint();
     return;
   }
+  if (!force) {
+    // Kept in storage.session: the worker stops when idle and forgets.
+    const { hold } = await chrome.storage.session.get('hold');
+    if (hold && hold.key === key && Date.now() - hold.at < KEY_RETRY_MS) {
+      link = hold.link;
+      linkCause = hold.cause;
+      linkError = hold.why;
+      paint();
+      return;
+    }
+  }
   open(port, 'hello');
+}
+
+// settled waits until a connection being set up is on or refused, so the
+// popup shows how it ended instead of "connecting…".
+async function settled(ms) {
+  for (const end = Date.now() + ms; link === 'connecting' && Date.now() < end;) {
+    await new Promise((ok) => setTimeout(ok, 50));
+  }
+}
+
+async function diskBuild() {
+  try {
+    const t = await (await fetch(chrome.runtime.getURL('build.js'), { cache: 'no-store' })).text();
+    return (t.match(/BUILD = '([^']*)'/) || [])[1] || '';
+  } catch {
+    return '';
+  }
+}
+
+// RELOAD_GUARD_MS: a reload for one build is tried once in this window, so a
+// reload that does not take cannot loop.
+const RELOAD_GUARD_MS = 10 * 60 * 1000;
+
+// checkBuild runs when the bridge, after the handshake, names the build of
+// the extension files oko carries. Chrome never re-reads an unpacked folder
+// by itself: when the folder already holds that build and this worker runs
+// another, the extension reloads itself from it.
+async function checkBuild(want, dir) {
+  bridgeBuild = want || '';
+  buildNote = '';
+  if (!want || want === BUILD || BUILD === 'source') return; // 'source': loaded from a checkout
+  if (await diskBuild() !== want) {
+    buildNote = 'This oko extension is older than oko and is loaded from a folder oko does not keep up to date. '
+      + 'Remove it at chrome://extensions and load ' + (dir || "the folder 'oko ext path' prints") + ' instead.';
+    return;
+  }
+  const { reloadedFor } = await chrome.storage.local.get('reloadedFor');
+  if (reloadedFor && reloadedFor.build === want && Date.now() - reloadedFor.at < RELOAD_GUARD_MS) {
+    buildNote = 'This oko extension is older than oko and did not update itself. Reload it once at chrome://extensions (the round arrow on oko).';
+    return;
+  }
+  await chrome.storage.local.set({ reloadedFor: { build: want, at: Date.now() } });
+  chrome.runtime.reload();
 }
 
 // A closed link lets go of every tab: after a failed security check oko holds
@@ -231,9 +307,10 @@ async function dropAll() {
 
 // distrust drops a socket whose peer failed to prove itself; nothing was sent
 // to it but nonces and public keys.
-function distrust(sock, reason) {
+function distrust(sock, reason, cause = '') {
   if (ws === sock) ws = null;
   link = 'untrusted';
+  linkCause = cause;
   paint();
   linkError = reason;
   try { sock.close(); } catch { /* */ }
@@ -246,9 +323,11 @@ function trust(sock, ch) {
   trustedSock = sock;
   trustedCh = ch;
   link = 'on';
+  linkCause = '';
   paint();
   linkError = '';
   retryMs = 1000;
+  chrome.storage.session.remove('hold').catch(() => {});
   clearInterval(pingTimer);
   // Websocket traffic keeps the service worker alive.
   pingTimer = setInterval(() => send({ type: 'ping' }), 20000);
@@ -265,7 +344,10 @@ async function handshake(sock, st, m) {
       if (st.mode !== 'hello' || st.proved || !validNonce(m.nonce)) return untrusted('unexpected challenge');
       const { key } = await settings();
       if (!same(await hmacHex(unhex(key), helloBridgeMsg(st.nonce, m.nonce)), m.proof)) {
-        return untrusted('it could not prove the pairing key (another program on the port, or oko was paired again elsewhere)');
+        const why = 'bridge not trusted: it holds another pairing than this Chrome profile '
+          + '(oko was paired again, perhaps from another Chrome profile; or another program answers on the port)';
+        await chrome.storage.session.set({ hold: { key, at: Date.now(), why, link: 'untrusted', cause: 'key' } });
+        return distrust(sock, why, 'key');
       }
       st.proved = true;
       st.ch = await channel(unhex(key), st.nonce, m.nonce);
@@ -299,8 +381,13 @@ async function handshake(sock, st, m) {
     case 'refused':
       if (ws === sock) ws = null;
       link = 'refused';
+      linkCause = '';
       paint();
       linkError = m.reason || 'refused';
+      if (st.mode === 'hello') {
+        const { key } = await settings();
+        await chrome.storage.session.set({ hold: { key, at: Date.now(), why: linkError, link: 'refused', cause: '' } });
+      }
       try { sock.close(); } catch { /* */ }
       pairWaiter?.reject(new Error(linkError));
       pairWaiter = null;
@@ -317,13 +404,14 @@ function open(port, mode, code = '') {
   const st = { mode, code, nonce: randomHex(16), proved: false };
   let queue = Promise.resolve();
   sock.onopen = async () => {
+    const install = await installId();
     if (mode === 'pair') {
       const { kp, pub } = await ecdhKeys();
       st.kp = kp;
       st.pub = pub;
-      sock.send(JSON.stringify({ type: 'pair', pub, nonce: st.nonce, ...info() }));
+      sock.send(JSON.stringify({ type: 'pair', pub, nonce: st.nonce, install, ...info() }));
     } else {
-      sock.send(JSON.stringify({ type: 'hello', nonce: st.nonce, ...info() }));
+      sock.send(JSON.stringify({ type: 'hello', nonce: st.nonce, install, ...info() }));
     }
   };
   sock.onmessage = (ev) => {
@@ -343,6 +431,11 @@ function open(port, mode, code = '') {
         trustedSock = null;
         clearInterval(pingTimer);
         return distrust(sock, 'bridge not trusted: ' + (e.message || e));
+      }
+      if (m.type === 'build') {
+        okoProfile = m.profile || '';
+        chrome.storage.local.set({ okoProfile }).catch(() => {});
+        return checkBuild(m.build, m.dir);
       }
       if (m.type === 'refused') {
         link = 'refused';
@@ -487,7 +580,9 @@ export async function state() {
   await load();
   const s = await settings();
   return {
-    link, linkError, paired: !!s.key, port: s.port, allowNew: s.allowNew,
+    link, linkError, linkCause, paired: !!s.key, port: s.port, allowNew: s.allowNew,
+    build: BUILD, bridgeBuild, buildNote,
+    profile: okoProfile || (await chrome.storage.local.get('okoProfile')).okoProfile || '',
     tabs: await tabList(),
     released: Object.fromEntries(lastRelease), dropped,
   };
@@ -546,7 +641,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
       case 'releaseAll': await releaseAll(); return state();
       case 'allowNew': await setAllowNew(msg.on); return state();
       case 'pair': await pair(msg.code, msg.port); return state();
-      case 'connect': await connect(); return state();
+      case 'connect': await connect(true); await settled(3000); return state();
     }
     throw new Error('unknown command');
   })().then((v) => respond({ ok: true, state: v }), (e) => respond({ ok: false, error: String(e.message || e) }));
@@ -560,6 +655,6 @@ chrome.runtime.onStartup.addListener(() => connect());
 chrome.runtime.onInstalled.addListener(() => connect());
 
 // For the e2e harness (a throwaway Chrome evaluates in this worker).
-globalThis.oko = { giveTab, releaseTab, releaseAll, setAllowNew, setPort, pair, state, connect, _op: op, _channel: channel, _dropAll: dropAll };
+globalThis.oko = { giveTab, releaseTab, releaseAll, setAllowNew, setPort, pair, state, connect, _op: op, _channel: channel, _dropAll: dropAll, _build: BUILD };
 
 load().then(connect);

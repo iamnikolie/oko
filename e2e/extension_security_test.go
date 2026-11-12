@@ -173,7 +173,10 @@ func TestExtensionImpersonation(t *testing.T) {
 				keys = append(keys, k)
 			}
 			sort.Strings(keys)
-			if strings.Join(keys, ",") != "nonce,product,type,userAgent,version" {
+			// build is the hash of the public extension files (a stale
+			// extension reloads itself for oko's build) and install a random
+			// id that tells Chrome profiles apart; neither is a secret.
+			if strings.Join(keys, ",") != "build,install,nonce,product,type,userAgent,version" {
 				t.Fatalf("hello carried more than a nonce: %v", keys)
 			}
 			time.Sleep(1500 * time.Millisecond)

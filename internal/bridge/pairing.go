@@ -25,6 +25,18 @@ const (
 // extOriginRe is a Chrome extension origin: 32 letters a-p.
 var extOriginRe = regexp.MustCompile(`^chrome-extension://[a-p]{32}$`)
 
+// installRe is an extension install id: random, made by the extension in
+// each Chrome profile it runs in. An unpacked extension has the same origin
+// in every profile it is loaded into; the install id tells them apart.
+var installRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// nameRe is an oko profile name a pairing is for.
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// DefaultName is the oko profile a pairing is for when none is named
+// ('oko ext pair' without -p) and what a pairing from before profiles became.
+const DefaultName = "mine"
+
 var (
 	errNoCode      = errors.New("no pairing code is open; run 'oko ext pair' and use the code it prints")
 	errCodeExpired = errors.New("pairing code expired; run 'oko ext pair' again")
@@ -33,41 +45,71 @@ var (
 	errBadOrigin   = errors.New("pairing is only accepted from a Chrome extension")
 )
 
-// Pairing holds the one-time code and the paired extension: its origin and
-// the link key both sides derived during pairing. The key sits in a 0600 file
-// and in the extension's storage; it never crosses the socket.
+// Pairing holds the one-time code and the paired extensions: one per oko
+// profile, each an extension install (a Chrome profile) with the link key
+// both sides derived during pairing. The keys sit in a 0600 file and in each
+// extension's storage; they never cross the socket.
 type Pairing struct {
 	path string
 	now  func() time.Time
 
 	mu       sync.Mutex
 	code     string
+	codeName string // the oko profile the open code pairs
 	codeExp  time.Time
 	attempts int
-	saved    pairedFile
+	saved    []Paired
 }
 
-type pairedFile struct {
+// Paired is one paired extension install.
+type Paired struct {
+	// Name is the oko profile that drives it (oko -p <name>).
+	Name string `json:"name"`
+	// Install is the extension's install id; "" for a pairing made before
+	// install ids, until that extension first connects with one.
+	Install  string    `json:"install"`
 	Key      string    `json:"key"`
 	Origin   string    `json:"origin"`
 	PairedAt time.Time `json:"paired_at"`
 }
 
-// LoadPairing reads the pairing state from path (missing means unpaired; a
-// pairing from before mutual authentication counts as unpaired).
+type pairedFile struct {
+	Pairings []Paired `json:"pairings"`
+}
+
+// LoadPairing reads the pairing state from path (missing means unpaired). A
+// file from before profiles (one key, one origin) becomes the pairing of
+// DefaultName; one from before mutual authentication counts as unpaired.
 func LoadPairing(path string) *Pairing {
 	p := &Pairing{path: path, now: time.Now}
-	if b, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(b, &p.saved)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return p
 	}
-	if k, err := hex.DecodeString(p.saved.Key); err != nil || len(k) != 32 {
-		p.saved = pairedFile{}
+	var f pairedFile
+	_ = json.Unmarshal(b, &f)
+	if f.Pairings == nil {
+		var old Paired
+		if json.Unmarshal(b, &old) == nil && old.Key != "" {
+			old.Name, old.Install = DefaultName, ""
+			f.Pairings = []Paired{old}
+		}
+	}
+	for _, e := range f.Pairings {
+		if k, err := hex.DecodeString(e.Key); err == nil && len(k) == 32 && nameRe.MatchString(e.Name) &&
+			(e.Install == "" || installRe.MatchString(e.Install)) {
+			p.saved = append(p.saved, e)
+		}
 	}
 	return p
 }
 
-// NewCode opens a fresh pairing code, replacing any open one.
-func (p *Pairing) NewCode() (string, error) {
+// NewCode opens a fresh pairing code for the oko profile name, replacing any
+// open one.
+func (p *Pairing) NewCode(name string) (string, error) {
+	if !nameRe.MatchString(name) {
+		return "", errors.New("bad profile name")
+	}
 	b := make([]byte, codeLen)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -78,6 +120,7 @@ func (p *Pairing) NewCode() (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.code = string(b)
+	p.codeName = name
 	p.codeExp = p.now().Add(codeTTL)
 	p.attempts = 0
 	return p.code[:4] + "-" + p.code[4:], nil
@@ -117,16 +160,33 @@ func (p *Pairing) beginPair(origin string) (string, error) {
 	return p.code, nil
 }
 
-// completePair stores the link key for origin; the code is used up.
-func (p *Pairing) completePair(code string, key []byte, origin string) error {
+// completePair stores the link key of the extension install at origin for the
+// profile the code was opened for; the code is used up. The profile's earlier
+// pairing, and the install's pairing under another profile, are replaced.
+func (p *Pairing) completePair(code string, key []byte, origin, install string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.code != code {
-		return errNoCode
+		return "", errNoCode
 	}
 	p.code = ""
-	saved := pairedFile{Key: hex.EncodeToString(key), Origin: origin, PairedAt: p.now().UTC()}
-	b, _ := json.MarshalIndent(saved, "", "  ")
+	e := Paired{Name: p.codeName, Install: install, Key: hex.EncodeToString(key), Origin: origin, PairedAt: p.now().UTC()}
+	next := []Paired{}
+	for _, o := range p.saved {
+		if o.Name == e.Name || o.Origin == origin && o.Install == install {
+			continue
+		}
+		next = append(next, o)
+	}
+	next = append(next, e)
+	if err := p.saveLocked(next); err != nil {
+		return "", err
+	}
+	return e.Name, nil
+}
+
+func (p *Pairing) saveLocked(list []Paired) error {
+	b, _ := json.MarshalIndent(pairedFile{Pairings: list}, "", "  ")
 	tmp := p.path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
@@ -134,46 +194,113 @@ func (p *Pairing) completePair(code string, key []byte, origin string) error {
 	if err := os.Rename(tmp, p.path); err != nil {
 		return err
 	}
-	p.saved = saved
+	p.saved = list
 	return nil
 }
 
-// key returns the link key when origin is the paired extension's.
-func (p *Pairing) key(origin string) ([]byte, bool) {
+// lookup finds the pairing of the extension install at origin. An install
+// that has none yet may hold the key of a pairing made before install ids
+// (legacy): it gets that key to prove, and adopt files the install id under
+// it once it has.
+func (p *Pairing) lookup(origin, install string) (e Paired, legacy bool, ok bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.saved.Key == "" || origin != p.saved.Origin {
-		return nil, false
+	for _, o := range p.saved {
+		if o.Origin == origin && o.Install == install {
+			return o, false, true
+		}
 	}
-	k, err := hex.DecodeString(p.saved.Key)
-	return k, err == nil
-}
-
-// Paired returns the paired extension's origin, or "".
-func (p *Pairing) Paired() string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.saved.Key == "" {
-		return ""
+	if install != "" {
+		for _, o := range p.saved {
+			if o.Origin == origin && o.Install == "" {
+				return o, true, true
+			}
+		}
 	}
-	return p.saved.Origin
+	return Paired{}, false, false
 }
 
-// CodeOpen reports whether a pairing code is waiting to be entered.
-func (p *Pairing) CodeOpen() bool {
+// adopt files install under the legacy pairing of name.
+func (p *Pairing) adopt(name, install string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.code != "" && !p.now().After(p.codeExp)
+	next := append([]Paired(nil), p.saved...)
+	for i := range next {
+		if next[i].Name == name && next[i].Install == "" {
+			next[i].Install = install
+			_ = p.saveLocked(next)
+			return
+		}
+	}
 }
 
-// Unpair forgets the paired extension; its key stops working.
-func (p *Pairing) Unpair() error {
+func (e Paired) key() []byte {
+	k, _ := hex.DecodeString(e.Key)
+	return k
+}
+
+// All returns the pairings, oldest first.
+func (p *Pairing) All() []Paired {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.saved = pairedFile{}
+	return append([]Paired(nil), p.saved...)
+}
+
+// Resolve names the pairing a command for profile name goes to: name's own,
+// else the only pairing there is (so a single paired Chrome profile answers
+// whatever the extension profile is called), else name.
+func (p *Pairing) Resolve(name string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, o := range p.saved {
+		if o.Name == name {
+			return name
+		}
+	}
+	if len(p.saved) == 1 {
+		return p.saved[0].Name
+	}
+	return name
+}
+
+// Get returns the pairing of profile name.
+func (p *Pairing) Get(name string) (Paired, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, o := range p.saved {
+		if o.Name == name {
+			return o, true
+		}
+	}
+	return Paired{}, false
+}
+
+// CodeOpen reports whether a pairing code is waiting to be entered, and for
+// which profile.
+func (p *Pairing) CodeOpen() (bool, string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	open := p.code != "" && !p.now().After(p.codeExp)
+	return open, p.codeName
+}
+
+// Unpair forgets the pairing of profile name; its key stops working.
+func (p *Pairing) Unpair(name string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.code = ""
-	if err := os.Remove(p.path); err != nil && !os.IsNotExist(err) {
-		return err
+	next := []Paired{}
+	for _, o := range p.saved {
+		if o.Name != name {
+			next = append(next, o)
+		}
 	}
-	return nil
+	if len(next) == 0 {
+		p.saved = nil
+		if err := os.Remove(p.path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return p.saveLocked(next)
 }

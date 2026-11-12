@@ -7,10 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
+	"net/http"
 	"sync"
 	"time"
 
-	"golang.org/x/net/websocket"
+	"github.com/iamnikolie/oko/extension"
 )
 
 // helloTimeout is how long a fresh /ext connection has to say who it is.
@@ -18,7 +21,7 @@ const helloTimeout = 10 * time.Second
 
 // extConn is the live link to the paired extension.
 type extConn struct {
-	ws     *websocket.Conn
+	ws     *wsConn
 	sendMu sync.Mutex
 	// ch authenticates every frame once the handshake is done; nil before.
 	// Writes go through sendMu; only the read loop opens frames.
@@ -58,6 +61,8 @@ type extMsg struct {
 	Nonce     string `json:"nonce,omitempty"`
 	Proof     string `json:"proof,omitempty"`
 	Version   string `json:"version,omitempty"`
+	Build     string `json:"build,omitempty"`
+	Install   string `json:"install,omitempty"`
 	Product   string `json:"product,omitempty"`
 	UserAgent string `json:"userAgent,omitempty"`
 
@@ -86,7 +91,7 @@ func (e *extConn) send(v interface{}) error {
 		frame = e.ch.seal(b)
 	}
 	_ = e.ws.SetWriteDeadline(time.Now().Add(30 * time.Second))
-	return websocket.Message.Send(e.ws, frame)
+	return e.ws.Send(frame)
 }
 
 func (e *extConn) close() {
@@ -102,13 +107,12 @@ func (e *extConn) close() {
 	})
 }
 
-func (s *Server) extHandler() websocket.Server {
-	return newWS(func(ws *websocket.Conn) {
+func (s *Server) extHandler() http.Handler {
+	return newExtWS(func(ws *wsConn) {
 		origin := ws.Request().Header.Get("Origin")
 		_ = ws.SetReadDeadline(time.Now().Add(helloTimeout))
-		var raw string
-		if err := websocket.Message.Receive(ws, &raw); err != nil {
-			_ = ws.Close()
+		raw, err := ws.Receive()
+		if err != nil {
 			return
 		}
 		var hello extMsg
@@ -119,13 +123,17 @@ func (s *Server) extHandler() websocket.Server {
 			_ = e.send(map[string]string{"type": "refused", "reason": reason})
 			_ = ws.Close()
 		}
+		if hello.Install != "" && !installRe.MatchString(hello.Install) {
+			refuse("bad install id")
+			return
+		}
 		var ch *channel
-		var err error
+		var name string
 		switch hello.Type {
 		case "pair":
-			ch, err = s.pairHandshake(e, origin, hello)
+			ch, name, err = s.pairHandshake(e, origin, hello)
 		case "hello":
-			ch, err = s.helloHandshake(e, origin, hello)
+			ch, name, err = s.helloHandshake(e, origin, hello)
 		default:
 			err = errors.New("expected hello or pair (an extension from before mutual authentication: reload it and pair again)")
 		}
@@ -137,11 +145,12 @@ func (s *Server) extHandler() websocket.Server {
 		e.sendMu.Lock()
 		e.ch = ch
 		e.sendMu.Unlock()
-		s.attachExt(e, hello)
-		defer s.detachExt(e)
+		h := s.hub(name)
+		h.attachExt(e, hello, s.unpacked)
+		defer h.detachExt(e)
 		for {
-			var frame string
-			if err := websocket.Message.Receive(ws, &frame); err != nil {
+			frame, err := ws.Receive()
+			if err != nil {
 				return
 			}
 			body, err := ch.open(frame)
@@ -153,35 +162,52 @@ func (s *Server) extHandler() websocket.Server {
 			if err := json.Unmarshal(body, &m); err != nil {
 				continue
 			}
-			s.fromExt(e, m)
+			h.fromExt(e, m)
 		}
 	})
 }
 
-func (s *Server) attachExt(e *extConn, hello extMsg) {
+func (s *hub) attachExt(e *extConn, hello extMsg, unpacked string) {
 	s.mu.Lock()
 	old := s.ext
 	s.ext = e
-	s.version, s.product, s.userAgent = hello.Version, hello.Product, hello.UserAgent
+	s.version, s.product, s.userAgent, s.extBuild = hello.Version, hello.Product, hello.UserAgent, hello.Build
+	s.tabsSeen = false
 	s.mu.Unlock()
 	if old != nil {
 		old.close()
 	}
-	logf("extension connected (version %s, %s)", hello.Version, hello.Product)
+	build := extension.Build()
+	note := ""
+	if hello.Build != build {
+		note = ", runs build " + orNone(hello.Build) + ", oko carries " + build
+	}
+	logf("extension connected for oko -p %s (version %s, %s%s)", s.name, hello.Version, hello.Product, note)
+	// The first authenticated frame: the build this oko carries. An extension
+	// that runs another build reloads itself when its folder already holds
+	// this one (background.js).
+	_ = e.send(map[string]string{"type": "build", "build": build, "dir": unpacked, "profile": s.name})
 }
 
-func (s *Server) detachExt(e *extConn) {
+func orNone(s string) string {
+	if s == "" {
+		return "(none: from before builds)"
+	}
+	return s
+}
+
+func (s *hub) detachExt(e *extConn) {
 	e.close()
 	s.mu.Lock()
 	if s.ext == e {
 		s.ext = nil
-		logf("extension disconnected")
+		logf("extension for oko -p %s disconnected", s.name)
 	}
 	s.mu.Unlock()
 }
 
 // dropExt closes the extension link (after unpairing).
-func (s *Server) dropExt(reason string) {
+func (s *hub) dropExt(reason string) {
 	s.mu.Lock()
 	e := s.ext
 	s.mu.Unlock()
@@ -191,7 +217,7 @@ func (s *Server) dropExt(reason string) {
 	}
 }
 
-func (s *Server) fromExt(e *extConn, m extMsg) {
+func (s *hub) fromExt(e *extConn, m extMsg) {
 	switch {
 	case m.ID != 0 && m.Ev == "":
 		e.mu.Lock()
@@ -211,104 +237,123 @@ func (s *Server) fromExt(e *extConn, m extMsg) {
 // receive reads one message of the handshake.
 func (e *extConn) receive(d time.Duration) (extMsg, error) {
 	_ = e.ws.SetReadDeadline(time.Now().Add(d))
-	var raw string
-	if err := websocket.Message.Receive(e.ws, &raw); err != nil {
-		return extMsg{}, errors.New("handshake: no answer")
+	raw, err := e.ws.Receive()
+	if err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return extMsg{}, fmt.Errorf("handshake: no answer within %s", d)
+		}
+		// The extension checks the bridge's proof first and hangs up when it
+		// fails: it holds another pairing key than this bridge.
+		return extMsg{}, errors.New("handshake: the extension hung up: it holds another pairing key " +
+			"(this profile was paired again elsewhere; pair this Chrome profile again to use it)")
 	}
 	var m extMsg
-	err := json.Unmarshal([]byte(raw), &m)
+	err = json.Unmarshal([]byte(raw), &m)
 	return m, err
 }
 
 // pairHandshake runs the one-time pairing (see crypto.go) and returns the
-// session channel.
-func (s *Server) pairHandshake(e *extConn, origin string, hello extMsg) (*channel, error) {
+// session channel and the oko profile the extension is now paired for.
+func (s *Server) pairHandshake(e *extConn, origin string, hello extMsg) (*channel, string, error) {
+	bad := errors.New("bad pairing request")
 	if !validNonce(hello.Nonce) {
-		return nil, errors.New("bad pairing request")
+		return nil, "", bad
 	}
 	pubExtBytes, err := hex.DecodeString(hello.Pub)
 	if err != nil {
-		return nil, errors.New("bad pairing request")
+		return nil, "", bad
 	}
 	pubExt, err := ecdh.P256().NewPublicKey(pubExtBytes)
 	if err != nil {
-		return nil, errors.New("bad pairing request")
+		return nil, "", bad
 	}
 	code, err := s.pair.beginPair(origin)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	priv, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	shared, err := priv.ECDH(pubExt)
 	if err != nil {
-		return nil, errors.New("bad pairing request")
+		return nil, "", bad
 	}
 	nonce, err := randomHex(16)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	pubBridge := hex.EncodeToString(priv.PublicKey().Bytes())
 	tr := pairTranscript(origin, hello.Pub, pubBridge, hello.Nonce, nonce)
 	ck := codeKey(code, nonce)
 	if err := e.send(map[string]string{"type": "pair-challenge", "pub": pubBridge, "nonce": nonce, "proof": hmacHex(ck, "bridge|"+tr)}); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	m, err := e.receive(2 * time.Minute)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if m.Type != "pair-confirm" || !hmacOK(ck, "ext|"+tr, m.Proof) {
-		return nil, errCodeWrong
+		return nil, "", errCodeWrong
 	}
 	key := hmacSum(shared, "oko-key|"+tr)
-	if err := s.pair.completePair(code, key, origin); err != nil {
-		return nil, err
+	name, err := s.pair.completePair(code, key, origin, hello.Install)
+	if err != nil {
+		return nil, "", err
 	}
-	logf("paired with %s", origin)
+	logf("paired with %s for oko -p %s", origin, name)
+	if old := s.hub(name); old != nil {
+		old.dropExt("this oko profile was paired with another Chrome profile")
+	}
 	if err := e.send(map[string]string{"type": "paired"}); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return newChannel(key, origin, hello.Nonce, nonce, true), nil
+	return newChannel(key, origin, hello.Nonce, nonce, true), name, nil
 }
 
 // helloHandshake authenticates a returning extension both ways and returns
-// the session channel.
-func (s *Server) helloHandshake(e *extConn, origin string, hello extMsg) (*channel, error) {
-	key, ok := s.pair.key(origin)
+// the session channel and the oko profile it is paired for.
+func (s *Server) helloHandshake(e *extConn, origin string, hello extMsg) (*channel, string, error) {
+	p, legacy, ok := s.pair.lookup(origin, hello.Install)
 	if !ok {
-		if s.pair.Paired() == "" {
-			return nil, errors.New("not paired: run 'oko ext pair' and enter the code in the popup")
+		if len(s.pair.All()) == 0 {
+			return nil, "", errors.New("not paired: run 'oko ext pair' and enter the code in the popup")
 		}
-		return nil, errors.New("not the paired extension: run 'oko ext pair' and enter the code in the popup")
+		return nil, "", errors.New("this Chrome profile is not paired with oko: run 'oko ext pair -p <name>' " +
+			"(a name for this Chrome profile, e.g. work) and enter the code in the popup")
 	}
 	if !validNonce(hello.Nonce) {
-		return nil, errors.New("bad hello")
+		return nil, "", errors.New("bad hello")
 	}
+	key := p.key()
 	nonce, err := randomHex(16)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := e.send(map[string]string{"type": "challenge", "nonce": nonce, "proof": hmacHex(key, helloBridgeMsg(origin, hello.Nonce, nonce))}); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	m, err := e.receive(helloTimeout)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if m.Type != "auth" || !hmacOK(key, helloExtMsg(origin, hello.Nonce, nonce), m.Proof) {
-		return nil, errors.New("extension could not prove the pairing: run 'oko ext pair' and enter the code in the popup")
+		return nil, "", errors.New("extension could not prove the pairing: run 'oko ext pair' and enter the code in the popup")
+	}
+	if legacy {
+		// It proved the key of the pairing from before install ids: from
+		// now on that pairing is this install's.
+		s.pair.adopt(p.Name, hello.Install)
 	}
 	if err := e.send(map[string]string{"type": "welcome"}); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return newChannel(key, origin, hello.Nonce, nonce, true), nil
+	return newChannel(key, origin, hello.Nonce, nonce, true), p.Name, nil
 }
 
 // extCall sends one request to the extension and waits for its answer.
-func (s *Server) extCall(ctx context.Context, req extReq) (json.RawMessage, error) {
+func (s *hub) extCall(ctx context.Context, req extReq) (json.RawMessage, error) {
 	s.mu.Lock()
 	e := s.ext
 	s.mu.Unlock()

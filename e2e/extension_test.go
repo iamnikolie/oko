@@ -48,6 +48,7 @@ type extHarness struct {
 	t   *testing.T
 	b   *rod.Browser
 	sw  string // session on the extension's worker
+	id  string // the extension's id
 	cmd *exec.Cmd
 }
 
@@ -97,11 +98,19 @@ func startExtChrome(t *testing.T, extDir string) *extHarness {
 			}
 		}
 	}()
+	var extID string
 	select {
 	case msg := <-reply:
-		if !strings.Contains(msg, `"result"`) {
+		var res struct {
+			Result *struct {
+				ID string `json:"id"`
+			} `json:"result"`
+		}
+		_ = json.Unmarshal([]byte(strings.TrimRight(msg, "\x00")), &res)
+		if res.Result == nil || res.Result.ID == "" {
 			t.Fatalf("Extensions.loadUnpacked: %s", msg)
 		}
+		extID = res.Result.ID
 	case <-time.After(20 * time.Second):
 		t.Fatal("Extensions.loadUnpacked: no answer")
 	}
@@ -119,16 +128,40 @@ func startExtChrome(t *testing.T, extDir string) *extHarness {
 	if ws == "" {
 		t.Fatal("test chrome did not start")
 	}
+	h.id = extID
 	h.b = rod.New().ControlURL(ws)
 	if err := h.b.Connect(); err != nil {
 		t.Fatal(err)
 	}
+	// Developer mode on, as for a user who loaded oko with "Load unpacked":
+	// without it Chrome disables an unpacked extension that reloads itself
+	// (disable reason unsupportedDeveloperExtension).
+	if p, err := h.b.Page(proto.TargetCreateTarget{URL: "chrome://extensions"}); err != nil {
+		t.Fatal(err)
+	} else {
+		if _, err := p.Eval(`async () => { await chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode: true}); return 1 }`); err != nil {
+			t.Fatalf("developer mode: %v", err)
+		}
+		_ = p.Close()
+	}
+	h.attachWorker()
+	return h
+}
+
+// attachWorker finds the extension's service worker, attaches to it and
+// waits until it has set up globalThis.oko (also after a restart).
+func (h *extHarness) attachWorker() {
+	t := h.t
+	t.Helper()
+	extID := h.id
 	var sw proto.TargetTargetID
 	for i := 0; i < 100 && sw == ""; i++ {
 		res, err := proto.TargetGetTargets{}.Call(h.b)
 		if err == nil {
 			for _, ti := range res.TargetInfos {
-				if ti.Type == "service_worker" && strings.HasPrefix(ti.URL, "chrome-extension://") && strings.HasSuffix(ti.URL, "/background.js") {
+				// By id: Chrome's own component extensions have background.js
+				// workers too, and the test sometimes caught one of those.
+				if ti.Type == "service_worker" && ti.URL == "chrome-extension://"+extID+"/background.js" {
 					sw = ti.TargetID
 				}
 			}
@@ -149,13 +182,12 @@ func startExtChrome(t *testing.T, extDir string) *extHarness {
 		v, err := h.js("typeof globalThis.oko")
 		last = fmt.Sprint(v, err)
 		if v == `"object"` {
-			return h
+			return
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	where, _ := h.js("location.href + ' ' + Object.keys(globalThis).filter(k => !/^on/.test(k)).slice(0,30).join(',')")
 	t.Fatalf("extension worker never came up: %s (%s)", last, where)
-	return h
 }
 
 // stopChrome closes the test Chrome the way a user would (Browser.close over
@@ -219,6 +251,24 @@ func (h *extHarness) mustJS(expr string) string {
 
 // openTab opens a tab the way a user would (not through oko) and returns its
 // Chrome tab id.
+// pageJS evaluates expr in the open page whose URL holds part.
+func (h *extHarness) pageJS(part, expr string) (string, error) {
+	pages, err := h.b.Pages()
+	if err != nil {
+		return "", err
+	}
+	for _, p := range pages {
+		if info, err := p.Info(); err == nil && strings.Contains(info.URL, part) {
+			v, err := p.Eval("() => " + expr)
+			if err != nil {
+				return "", err
+			}
+			return v.Value.JSON("", ""), nil
+		}
+	}
+	return "", fmt.Errorf("no page with %q", part)
+}
+
 func (h *extHarness) openTab(url string) int {
 	h.t.Helper()
 	v := h.mustJS(fmt.Sprintf(`(async () => { const t = await chrome.tabs.create({url: %q, active: true});
