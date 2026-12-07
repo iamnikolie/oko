@@ -221,5 +221,12 @@ $('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('pair').
 (async () => {
   for (const t of await chrome.tabs.query({})) if (t.favIconUrl) favicons.set(t.id, t.favIconUrl);
   [current] = await chrome.tabs.query({ active: true, currentWindow: true });
+  // Show this tab while the background part answers, so the card is not empty.
+  if (current) {
+    const title = current.title || current.url || '(untitled)';
+    $('cur-title').textContent = title;
+    $('cur-host').textContent = host(current.url || current.pendingUrl);
+    fav($('cur-fav'), current.favIconUrl, title).id = 'cur-fav';
+  }
   await act({ cmd: 'connect' });
 })();
