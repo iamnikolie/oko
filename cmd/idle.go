@@ -131,6 +131,10 @@ func stopBrowser(ctx context.Context, p *chrome.Profile) (bool, error) {
 		}
 	} else if p.SignalChrome(syscall.SIGTERM) {
 		up = true
+	} else if p.SignalDir(syscall.SIGTERM) {
+		// A browser that never answered and was never recorded (a start
+		// that hung): only its user-data dir ties it to the profile.
+		up = true
 	}
 	if !up {
 		p.StopRelay()
@@ -141,14 +145,23 @@ func stopBrowser(ctx context.Context, p *chrome.Profile) (bool, error) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if chromeThere(p) {
+		// Ignored BrowserClose and SIGTERM: a hung browser closes no other way.
+		p.SignalDir(syscall.SIGKILL)
+		for i := 0; i < 30 && chromeThere(p); i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if chromeThere(p) {
 		return true, fmt.Errorf("chrome (pid %d) did not exit", p.LockHolder())
 	}
 	stopHelpers(p)
 	return true, nil
 }
 
-// chromeThere: a browser still holds the profile (observation only).
-func chromeThere(p *chrome.Profile) bool { return p.PID() != 0 || p.LockHolder() != 0 }
+// chromeThere: a browser still holds or runs on the profile (observation only).
+func chromeThere(p *chrome.Profile) bool {
+	return p.PID() != 0 || p.LockHolder() != 0 || len(p.DirPIDs()) > 0
+}
 
 // stopHelpers ends what rides along with a closed browser: relay, watcher,
 // reaper (unless that is us), each only when proven to be oko's.

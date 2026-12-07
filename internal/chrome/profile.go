@@ -57,7 +57,7 @@ type State struct {
 
 // DefaultIdle closes a browser nobody has driven for this long. Logins stay
 // in the profile and the next command starts it again.
-const DefaultIdle = 30 * time.Minute
+const DefaultIdle = 10 * time.Minute
 
 // IdleTTL is the profile's idle limit; 0 means never close. A limit set with
 // 'oko up --idle' wins over $OKO_IDLE, which wins over DefaultIdle.
@@ -227,17 +227,24 @@ func appBundle(bin string) string {
 	return bin
 }
 
+// chromeInstalls are the usual install locations, in order of preference.
+var chromeInstalls = []string{
+	"/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta",
+	"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+	"/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+	"/Applications/Chromium.app/Contents/MacOS/Chromium",
+}
+
 // ChromePath finds the browser binary: $OKO_CHROME, then the usual install
-// locations.
+// locations. Chrome Beta comes first when installed: its own Dock icon keeps
+// oko's windows apart from the everyday Chrome, and it needs no env var, so
+// every caller (launchd, GUI apps, non-zsh shells) picks the same browser for
+// a profile — a stable Chrome must never open a profile Beta has upgraded.
 func ChromePath() (string, error) {
 	if v := os.Getenv("OKO_CHROME"); v != "" {
 		return v, nil
 	}
-	for _, c := range []string{
-		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-		"/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-		"/Applications/Chromium.app/Contents/MacOS/Chromium",
-	} {
+	for _, c := range chromeInstalls {
 		if _, err := os.Stat(c); err == nil {
 			return c, nil
 		}
@@ -251,8 +258,33 @@ func ChromePath() (string, error) {
 }
 
 // Launch starts a detached Chrome for this profile and waits until its
-// debugging endpoint answers. The process outlives oko.
+// debugging endpoint answers. The process outlives oko. A browser that does
+// not come up is stopped again (see stray.go): nothing else would ever close
+// it, and the next command would start one more beside it.
 func (p *Profile) Launch(ctx context.Context, headless bool) (string, error) {
+	unlock, err := p.launchLock(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	// Another command may have started it while this one waited.
+	if ws, err := p.Endpoint(ctx); err == nil {
+		return ws, nil
+	}
+	held := p.LockHolder() != 0
+	if !held {
+		// Nothing holds the profile, so whatever still runs on its dir is a
+		// start that hung earlier: clear it before starting another.
+		p.KillDir(2 * time.Second)
+	}
+	ws, err := p.launch(ctx, headless)
+	if err != nil && !held {
+		p.KillDir(2 * time.Second)
+	}
+	return ws, err
+}
+
+func (p *Profile) launch(ctx context.Context, headless bool) (string, error) {
 	// A fresh browser counts as used from the start, so an idle reaper (this
 	// profile's or one another command spawns for it) never closes it before
 	// the command that launched it gets to drive it.
@@ -353,5 +385,5 @@ func (p *Profile) Launch(ctx context.Context, headless bool) (string, error) {
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
-	return "", fmt.Errorf("chrome did not open its debugging port within 20s; see %s (is this profile open in another Chrome window?)", p.LogPath())
+	return "", fmt.Errorf("chrome did not open its debugging port within 20s; see %s. A browser installed a moment ago may be waiting for macOS to confirm its first launch: open %s once by hand. Or this profile is open in another Chrome window", p.LogPath(), appBundle(bin))
 }

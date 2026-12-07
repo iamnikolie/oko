@@ -153,3 +153,35 @@ func (p *Profile) sessionTabs() (map[string]string, map[string][]string) {
 	}
 	return out, cur
 }
+
+// HasSession reports whether the caller key has a session on this profile.
+func (p *Profile) HasSession(key string) bool {
+	_, err := os.Stat(filepath.Join(p.sessionsDir(), sessionFile(key)))
+	return err == nil
+}
+
+// Drop forgets the session: its tabs become free and it no longer counts as
+// a user of the browser.
+func (s *Session) Drop() {
+	_ = os.Remove(filepath.Join(s.prof.sessionsDir(), sessionFile(s.Key)))
+}
+
+// ActiveSessions counts the sessions that ran a command within d (at most
+// SessionTTL: older ones are dropped).
+func (p *Profile) ActiveSessions(d time.Duration) int {
+	p.sessionTabs() // drops the expired ones
+	ents, err := os.ReadDir(p.sessionsDir())
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) <= d {
+			n++
+		}
+	}
+	return n
+}

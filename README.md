@@ -24,10 +24,14 @@ Cross-origin iframes get refs like `f1e3`. `trim` and `revive` handle long
 feeds and crashed tabs; `--human` gives curved mouse paths and wheel scrolling.
 `oko up --proxy http://user:pass@host:port` routes a profile through an
 authenticated proxy (http, https, socks5) via a local relay. A browser
-nobody drives for 30 minutes closes itself (`oko up --idle 4h|off` per
+nobody drives for 10 minutes closes itself (`oko up --idle 4h|off` per
 profile, `$OKO_IDLE` for every profile without its own limit); the next
 command starts it again with the same logins. A browser whose closer died is
-picked up by the next oko command on any profile.
+picked up by the next oko command on any profile. `oko done` ends a caller's
+session at once: its tabs close, and the browser too when no other session
+uses it; `oko hook install` runs it from Claude Code's SessionEnd hook. A
+browser that does not come up within 20 s is stopped again, and `oko down`
+also stops one that never answered.
 
 **Point instead of describe.** In the oko window press Alt+P and click
 elements (with an optional note); the agent gets each one as a snapshot ref,
@@ -103,9 +107,12 @@ mkdir -p ~/.claude/skills/oko && oko skill > ~/.claude/skills/oko/SKILL.md
 mkdir -p ~/.codex/skills/oko && oko skill > ~/.codex/skills/oko/SKILL.md
 ```
 
-macOS and Linux. Needs Google Chrome (or Chromium; set `OKO_CHROME` to the binary;
-`OKO_CHROME_ARGS` adds launch flags — the tests pass `--use-mock-keychain
---password-store=basic` so their throwaway Chrome never asks the keychain). State lives
+macOS and Linux. Needs Google Chrome (or Chromium; set `OKO_CHROME` to the binary).
+On macOS, Chrome Beta is picked over Chrome when installed, so oko's windows get
+their own Dock icon (`brew install --cask google-chrome@beta`). Once a profile has
+run on Beta, keep it on Beta: stable Chrome refuses a profile a newer version wrote.
+`OKO_CHROME_ARGS` adds launch flags; the tests pass `--use-mock-keychain
+--password-store=basic` so their throwaway Chrome never asks the keychain. State lives
 in `~/.oko` (`OKO_HOME` to move it): one Chrome user-data dir per profile,
 screenshots in `~/.oko/shots`.
 
