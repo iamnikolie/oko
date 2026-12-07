@@ -22,16 +22,18 @@ import (
 // dir. No other program, and no browser on another dir, can match both.
 
 // browserExes are the executables oko may have launched, as the OS reports
-// them.
-func browserExes() map[string]bool {
-	out := map[string]bool{}
+// them; dirs holds the directory of the browser in use, whose wrapper script
+// (Linux) runs the binary beside it (see launchedExe).
+func browserExes() (exes, dirs map[string]bool) {
+	exes, dirs = map[string]bool{}, map[string]bool{}
 	if bin, err := ChromePath(); err == nil {
-		out[resolveExe(bin)] = true
+		exes[resolveExe(bin)] = true
+		dirs[filepath.Dir(resolveExe(bin))] = true
 	}
 	for _, c := range chromeInstalls {
-		out[resolveExe(c)] = true
+		exes[resolveExe(c)] = true
 	}
-	return out
+	return exes, dirs
 }
 
 // DirPIDs lists the browser processes (not Chrome's helpers) running on this
@@ -42,7 +44,7 @@ func (p *Profile) DirPIDs() []int {
 		return nil
 	}
 	flag := "--user-data-dir=" + p.UserDataDir()
-	exes := browserExes()
+	exes, dirs := browserExes()
 	var pids []int
 	for _, line := range strings.Split(string(out), "\n") {
 		line = strings.TrimSpace(line)
@@ -62,7 +64,7 @@ func (p *Profile) DirPIDs() []int {
 		if err != nil || pid <= 0 || pid == os.Getpid() {
 			continue
 		}
-		if _, _, exe, err := osIdentity(pid); err != nil || !exes[exe] {
+		if _, _, exe, err := osIdentity(pid); err != nil || !(exes[exe] || dirs[filepath.Dir(exe)]) {
 			continue
 		}
 		pids = append(pids, pid)

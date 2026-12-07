@@ -361,7 +361,8 @@ func TestCopiedRecordsSignalNothing(t *testing.T) {
 	}
 	chromePID := procPID(filepath.Join(src, "chrome.proc"))
 	if chromePID == 0 || reaper == 0 {
-		t.Fatalf("no records: chrome %d, reaper %d", chromePID, reaper)
+		log, _ := os.ReadFile(filepath.Join(src, "chrome.log"))
+		t.Fatalf("no records: chrome %d, reaper %d\nchrome.log:\n%s", chromePID, reaper, log)
 	}
 	dst := filepath.Join(home, "profiles", "reccopy")
 	if err := os.MkdirAll(dst, 0o700); err != nil {

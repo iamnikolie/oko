@@ -3,6 +3,7 @@ package chrome
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -213,9 +214,37 @@ func (p *Profile) PID() int { return OwnedPID(p.chromeRecordPath()) }
 // the process holding its lock, running bin, started after since.
 func (p *Profile) recordLaunch(bin string, since time.Time) {
 	_ = os.Remove(p.chromeRecordPath())
-	if pid := p.lockHolder(); pid != 0 {
-		_ = RecordProc(p.chromeRecordPath(), pid, bin, since)
+	pid := p.lockHolder()
+	if pid == 0 {
+		p.launchNote("no process holds the profile lock")
+		return
 	}
+	if err := RecordProc(p.chromeRecordPath(), pid, launchedExe(pid, bin), since); err != nil {
+		p.launchNote(err.Error())
+	}
+}
+
+// launchedExe is the executable a Chrome started as bin runs. Linux packages
+// start it through a wrapper script beside the binary
+// (/opt/google/chrome/google-chrome execs ./chrome), so the process runs the
+// binary next to the wrapper, never the wrapper itself.
+func launchedExe(pid int, bin string) string {
+	want := resolveExe(bin)
+	if _, _, exe, err := osIdentity(pid); err == nil && exe != want && filepath.Dir(exe) == filepath.Dir(want) {
+		return exe
+	}
+	return bin
+}
+
+// launchNote tells chrome.log why oko cannot prove the browser is its own;
+// without a record the reaper and 'oko down' can only ask it to close.
+func (p *Profile) launchNote(why string) {
+	f, err := os.OpenFile(p.LogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "oko: chrome launch not recorded: %s\n", why)
 }
 
 // SignalChrome signals the Chrome oko launched for this profile, proven
