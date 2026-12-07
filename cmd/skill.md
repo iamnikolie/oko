@@ -258,14 +258,18 @@ oko status | up [--headless] [--lang en-US] [--proxy URL] [--idle 30m|off] | dow
   session). Check it is still the page you mean before acting.
 - `--tab <id>` / `$OKO_TAB` acts on a specific tab without changing your current
   one. Sessions idle for 6 h release their tabs.
-- Idle close: a browser no oko command has driven for 30 min closes by itself
+- Idle close: a browser no oko command has driven for 10 min closes by itself
   (with its watcher and relay); the next command starts it again with the same
   logins, but open tabs are gone. A running command (`console --follow`,
   `net --live`) and an unfinished `record` count as use; a window the user has
   in front (macOS) stays. `oko up --idle 4h` changes the limit per profile,
   `--idle off` disables it, `--idle default` goes back to `$OKO_IDLE` (else
-  30m). A running browser follows the limit of the latest command (`status`
-  shows it). Run `oko down` when done with a profile anyway.
+  10m). A running browser follows the limit of the latest command (`status`
+  shows it).
+- Finished with the browser: `oko done` closes the tabs your session opened,
+  and the browser when no other session ran a command within the idle limit
+  (never when the user has its window in front or the limit is off). In Claude Code
+  the SessionEnd hook from `oko hook install` runs it for you.
 - `navigator.webdriver` is false: Chrome starts with
   `--disable-blink-features=AutomationControlled` (+ `--test-type`, which hides
   Chrome's "unsupported flag" bar).

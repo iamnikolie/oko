@@ -13,12 +13,36 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// 'oko hook' wires 'oko picks --hook' into the agents' UserPromptSubmit hooks.
-// Claude Code (settings.json) and Codex (hooks.json) share the hook format.
+// 'oko hook' wires oko into the agents' hooks: 'oko picks --hook' on
+// UserPromptSubmit (Claude Code and Codex), and 'oko done --hook' on
+// SessionEnd (Claude Code; Codex has no session-end hook), which closes what a
+// finished session left open. Claude Code (settings.json) and Codex
+// (hooks.json) share the hook format.
 // Edits keep everything else in the file as it was: other keys keep their
 // order, other hooks stay, and the old file is kept as <file>.oko.bak.
 
 const hookMarker = "oko picks --hook"
+
+// hookSpec is one hook oko installs.
+type hookSpec struct {
+	event   string // hooks.<event>
+	marker  string // what identifies oko's command there
+	args    string // appended to the oko binary
+	timeout string // seconds
+}
+
+var (
+	picksHookSpec = hookSpec{"UserPromptSubmit", hookMarker, " picks --hook", "5"}
+	doneHookSpec  = hookSpec{"SessionEnd", "oko done --hook", " done --hook", "5"}
+)
+
+// specsFor lists the hooks an agent gets.
+func specsFor(agent string) []hookSpec {
+	if agent == "claude" {
+		return []hookSpec{picksHookSpec, doneHookSpec}
+	}
+	return []hookSpec{picksHookSpec}
+}
 
 var (
 	hookAgents  string
@@ -122,9 +146,9 @@ func hookTargets() ([]hookTarget, error) {
 	return out, nil
 }
 
-// hookCommand is the command the hook runs: the oko on PATH when that is
+// hookCommand is the command a hook runs: the oko on PATH when that is
 // this binary (a stable path that survives upgrades), else this binary.
-func hookCommand() string {
+func hookCommand(h hookSpec) string {
 	bin := "oko"
 	self, err := os.Executable()
 	if err == nil {
@@ -143,7 +167,7 @@ func hookCommand() string {
 	if strings.ContainsAny(bin, " '\"$`\\") {
 		bin = "'" + strings.ReplaceAll(bin, "'", `'\''`) + "'"
 	}
-	return bin + " picks --hook"
+	return bin + h.args
 }
 
 // ---- order-preserving JSON object edits
@@ -223,17 +247,17 @@ func setKey(kvs []jsonKV, k string, v json.RawMessage) []jsonKV {
 	return kvs
 }
 
-func isOkoHook(raw json.RawMessage) bool {
+func isOkoHook(raw json.RawMessage, marker string) bool {
 	var h struct {
 		Command string `json:"command"`
 	}
-	return json.Unmarshal(raw, &h) == nil && strings.Contains(h.Command, hookMarker)
+	return json.Unmarshal(raw, &h) == nil && strings.Contains(h.Command, marker)
 }
 
-// editHooks rewrites the file's hooks.UserPromptSubmit: drops every oko picks
-// hook, then (install) appends one group with cmd. It reports whether an oko
-// hook was there and the new file content.
-func editHooks(content []byte, install bool, cmd string) (had bool, out []byte, err error) {
+// editHooks rewrites the file's hooks.<spec.event>: drops every oko hook of
+// that kind, then (install) appends one group with cmd. It reports whether an
+// oko hook was there and the new file content.
+func editHooks(content []byte, spec hookSpec, install bool, cmd string) (had bool, out []byte, err error) {
 	top, err := parseObject(content)
 	if err != nil {
 		return false, nil, err
@@ -243,11 +267,11 @@ func editHooks(content []byte, install bool, cmd string) (had bool, out []byte, 
 	if err != nil {
 		return false, nil, fmt.Errorf("\"hooks\": %w", err)
 	}
-	upsRaw, _ := getKey(hooks, "UserPromptSubmit")
+	upsRaw, _ := getKey(hooks, spec.event)
 	var groups []json.RawMessage
 	if len(upsRaw) > 0 {
 		if err := json.Unmarshal(upsRaw, &groups); err != nil {
-			return false, nil, fmt.Errorf("\"hooks.UserPromptSubmit\" is not a list: %w", err)
+			return false, nil, fmt.Errorf("\"hooks.%s\" is not a list: %w", spec.event, err)
 		}
 	}
 	var kept []json.RawMessage
@@ -265,7 +289,7 @@ func editHooks(content []byte, install bool, cmd string) (had bool, out []byte, 
 		}
 		var keep []json.RawMessage
 		for _, h := range hs {
-			if isOkoHook(h) {
+			if isOkoHook(h, spec.marker) {
 				had = true
 				continue
 			}
@@ -283,15 +307,15 @@ func editHooks(content []byte, install bool, cmd string) (had bool, out []byte, 
 	}
 	if install {
 		c, _ := json.Marshal(cmd)
-		h := encodeObject([]jsonKV{{"type", json.RawMessage(`"command"`)}, {"command", c}, {"timeout", json.RawMessage("5")}})
+		h := encodeObject([]jsonKV{{"type", json.RawMessage(`"command"`)}, {"command", c}, {"timeout", json.RawMessage(spec.timeout)}})
 		g := encodeObject([]jsonKV{{"hooks", json.RawMessage("[" + string(h) + "]")}})
 		kept = append(kept, g)
 	}
 	if len(kept) == 0 {
-		hooks = setKey(hooks, "UserPromptSubmit", nil)
+		hooks = setKey(hooks, spec.event, nil)
 	} else {
 		b, _ := json.Marshal(kept)
-		hooks = setKey(hooks, "UserPromptSubmit", b)
+		hooks = setKey(hooks, spec.event, b)
 	}
 	if len(hooks) == 0 {
 		top = setKey(top, "hooks", nil)
@@ -306,23 +330,21 @@ func editHooks(content []byte, install bool, cmd string) (had bool, out []byte, 
 	return had, pretty.Bytes(), nil
 }
 
-// installedCommand returns the oko hook command in a file, or "".
-func installedCommand(content []byte) string {
+// installedCommand returns the oko hook command of that kind in a file, or "".
+func installedCommand(content []byte, spec hookSpec) string {
 	var f struct {
-		Hooks struct {
-			UserPromptSubmit []struct {
-				Hooks []struct {
-					Command string `json:"command"`
-				} `json:"hooks"`
-			} `json:"UserPromptSubmit"`
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
 		} `json:"hooks"`
 	}
 	if json.Unmarshal(content, &f) != nil {
 		return ""
 	}
-	for _, g := range f.Hooks.UserPromptSubmit {
+	for _, g := range f.Hooks[spec.event] {
 		for _, h := range g.Hooks {
-			if strings.Contains(h.Command, hookMarker) {
+			if strings.Contains(h.Command, spec.marker) {
 				return h.Command
 			}
 		}
@@ -353,33 +375,43 @@ func hookEdit(install bool) error {
 	if err != nil {
 		return err
 	}
-	cmd := hookCommand()
 	for _, t := range targets {
 		old, err := os.ReadFile(t.path)
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		cur := installedCommand(old)
-		switch {
-		case install && cur == cmd:
-			fmt.Fprintf(stdout, "%s: already installed in %s\n", t.label(), t.path)
-			continue
-		case !install && cur == "":
-			fmt.Fprintf(stdout, "%s: not installed in %s\n", t.label(), t.path)
-			continue
+		// Every hook of the agent is applied to one content, written once.
+		out := old
+		var done []string
+		for _, spec := range specsFor(t.agent) {
+			cmd := hookCommand(spec)
+			cur := installedCommand(out, spec)
+			if (install && cur == cmd) || (!install && cur == "") {
+				continue
+			}
+			_, next, err := editHooks(out, spec, install, cmd)
+			if err != nil {
+				return fmt.Errorf("%s: %s: %w (left unchanged)", t.label(), t.path, err)
+			}
+			out = next
+			verb := "installed"
+			if !install {
+				verb = "removed"
+			} else if cur != "" {
+				verb = "updated"
+			}
+			done = append(done, spec.event+" "+verb)
 		}
-		_, out, err := editHooks(old, install, cmd)
-		if err != nil {
-			return fmt.Errorf("%s: %s: %w (left unchanged)", t.label(), t.path, err)
-		}
-		verb := "installed"
-		if !install {
-			verb = "removed"
-		} else if cur != "" {
-			verb = "updated"
+		if len(done) == 0 {
+			state := "already installed"
+			if !install {
+				state = "not installed"
+			}
+			fmt.Fprintf(stdout, "%s: %s in %s\n", t.label(), state, t.path)
+			continue
 		}
 		if hookDryRun {
-			fmt.Fprintf(stdout, "%s: would be %s in %s:\n%s", t.label(), verb, t.path, out)
+			fmt.Fprintf(stdout, "%s: would be %s in %s:\n%s", t.label(), strings.Join(done, ", "), t.path, out)
 			continue
 		}
 		if err := writeHookFile(t.path, old, out); err != nil {
@@ -389,7 +421,7 @@ func hookEdit(install bool) error {
 		if len(old) > 0 {
 			note = " (previous file: " + t.path + ".oko.bak)"
 		}
-		fmt.Fprintf(stdout, "%s: %s in %s%s\n", t.label(), verb, t.path, note)
+		fmt.Fprintf(stdout, "%s: %s in %s%s\n", t.label(), strings.Join(done, ", "), t.path, note)
 		if install && t.agent == "codex" {
 			fmt.Fprintln(stdout, "  Codex runs new hooks only once trusted: open /hooks in Codex and trust it.")
 		}
@@ -402,9 +434,11 @@ func hookEdit(install bool) error {
 
 var hookCmd = &cobra.Command{
 	Use:   "hook [install|uninstall|status]",
-	Short: "Put 'oko picks --hook' into Claude Code / Codex, so browser picks join your next message",
+	Short: "Put oko's hooks into Claude Code / Codex: browser picks join your next message, a finished session closes its tabs",
 	Long: "Installs the UserPromptSubmit hook that hands the agent whatever you picked in\n" +
-		"the browser (Alt+P) since your last message. Default: user-wide, for every agent\n" +
+		"the browser (Alt+P) since your last message, and (Claude Code) the SessionEnd hook\n" +
+		"'oko done --hook' that closes a finished session's tabs, and its browser when\n" +
+		"nobody else uses it. Default: user-wide, for every agent\n" +
 		"whose config dir exists ($CLAUDE_CONFIG_DIR or ~/.claude/settings.json,\n" +
 		"$CODEX_HOME or ~/.codex/hooks.json). Other settings and hooks are kept; the\n" +
 		"previous file is saved as <file>.oko.bak. Running it again changes nothing.",
@@ -427,10 +461,12 @@ var hookCmd = &cobra.Command{
 			}
 			for _, t := range targets {
 				b, _ := os.ReadFile(t.path)
-				if c := installedCommand(b); c != "" {
-					fmt.Fprintf(stdout, "%s: installed in %s (%s)\n", t.label(), t.path, c)
-				} else {
-					fmt.Fprintf(stdout, "%s: not installed (%s); 'oko hook install'\n", t.label(), t.path)
+				for _, spec := range specsFor(t.agent) {
+					if c := installedCommand(b, spec); c != "" {
+						fmt.Fprintf(stdout, "%s %s: installed in %s (%s)\n", t.label(), spec.event, t.path, c)
+					} else {
+						fmt.Fprintf(stdout, "%s %s: not installed (%s); 'oko hook install'\n", t.label(), spec.event, t.path)
+					}
 				}
 			}
 			return nil

@@ -16,7 +16,7 @@ func TestHookInstallKeepsSettings(t *testing.T) {
 	must(t, oko(t, "hook", "install", "--agent", "claude", "--file", f), "installed in")
 	b, _ := os.ReadFile(f)
 	s := string(b)
-	must(t, s, `"command": "other-tool"`, "picks --hook", `"Stop": []`, `"zeta": 1`)
+	must(t, s, `"command": "other-tool"`, "picks --hook", `"SessionEnd"`, "done --hook", `"Stop": []`, `"zeta": 1`)
 	if strings.Index(s, `"model"`) > strings.Index(s, `"hooks"`) || strings.Index(s, `"hooks"`) > strings.Index(s, `"zeta"`) {
 		t.Fatalf("key order changed:\n%s", s)
 	}
@@ -29,14 +29,16 @@ func TestHookInstallKeepsSettings(t *testing.T) {
 	}
 
 	must(t, oko(t, "hook", "install", "--agent", "claude", "--file", f), "already installed")
-	if n := strings.Count(mustRead(t, f), "picks --hook"); n != 1 {
-		t.Fatalf("%d oko hooks after a second install", n)
+	for _, h := range []string{"picks --hook", "done --hook"} {
+		if n := strings.Count(mustRead(t, f), h); n != 1 {
+			t.Fatalf("%d %q hooks after a second install", n, h)
+		}
 	}
 	must(t, oko(t, "hook", "status", "--agent", "claude", "--file", f), "installed in")
 
 	must(t, oko(t, "hook", "uninstall", "--agent", "claude", "--file", f), "removed in")
 	s = mustRead(t, f)
-	mustNot(t, s, "picks --hook")
+	mustNot(t, s, "picks --hook", "done --hook", `"SessionEnd"`)
 	must(t, s, "other-tool", `"zeta": 1`)
 
 	bad := filepath.Join(t.TempDir(), "bad.json")

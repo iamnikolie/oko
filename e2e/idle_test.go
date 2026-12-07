@@ -67,7 +67,7 @@ func TestIdleEnv(t *testing.T) {
 	t.Setenv("OKO_IDLE", "")
 	must(t, oko(t, append(p, "status")...), "closes after 2s idle") // the limit in force
 	oko(t, append(p, "eval", "1")...)
-	must(t, oko(t, append(p, "status")...), "closes after 30m idle")
+	must(t, oko(t, append(p, "status")...), "closes after 10m idle")
 	must(t, oko(t, "!", "-p", "idleenv", "up", "--idle", "soon"), "want a duration")
 }
 
