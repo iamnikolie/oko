@@ -997,6 +997,62 @@ func TestExtensionFrameInput(t *testing.T) {
 	}
 	eval(`window.scrollTo(0, 0), 1`)
 
+	// Review bypass 3: a frame of another site inside the target's own
+	// shadow tree, under a pointer-events:none cover that real input passes
+	// through: Chrome's hit test passes through it too.
+	counter := `window.__d = 0; addEventListener('mousedown', () => window.__d++, true); 1`
+	for _, mode := range []string{"open", "closed"} {
+		eval(`new Promise((ok) => {
+			document.querySelectorAll('.okoprobe').forEach((n) => n.remove());
+			const f = document.createElement('iframe');
+			f.src = ` + strconv.Quote(alt+"/frame-child.html") + `;
+			f.style.cssText = 'width:500px;height:400px;border:0';
+			f.onload = () => setTimeout(() => ok(1), 300);
+			const t = document.createElement('div'); t.id = 'tgt'; t.className = 'okoprobe';
+			t.style.cssText = 'position:fixed;left:0;top:0;width:500px;height:400px;z-index:2147483647;background:#eee';
+			const host = document.createElement('div'); host.style.cssText = 'position:absolute;left:0;top:0';
+			host.attachShadow({mode: '` + mode + `'}).appendChild(f);
+			const cover = document.createElement('div');
+			cover.style.cssText = 'position:absolute;left:0;top:0;width:500px;height:400px;pointer-events:none;z-index:5';
+			t.appendChild(host); t.appendChild(cover); document.body.appendChild(t);
+		})`)
+		frameEval(counter)
+		refused("click on a target holding a frame under a pointer-events:none cover ("+mode+")", click(`document.getElementById('tgt')`), "over a frame", bound)
+		if got := frameEval(`String(window.__d)`); got != "0" {
+			t.Fatalf("%s shadow: the frame of another site got %s mousedowns", mode, got)
+		}
+	}
+
+	// Review bypass 4: the page answers the extension's own mouse move or
+	// press by moving a frame of another site under the point. The point is
+	// checked again before every press.
+	for _, cc := range []int{1, 2, 3} {
+		eval(`new Promise((ok) => {
+			document.querySelectorAll('.okoprobe').forEach((n) => n.remove());
+			const b = document.createElement('button'); b.id = 'tb'; b.className = 'okoprobe'; b.textContent = 'x';
+			b.style.cssText = 'position:fixed;left:` + strconv.Itoa(100+cc*10) + `px;top:100px;width:120px;height:40px;z-index:1';
+			const f = document.createElement('iframe'); f.className = 'okoprobe';
+			f.src = ` + strconv.Quote(alt+"/frame-child.html") + `;
+			f.style.cssText = 'position:fixed;left:2000px;top:0;width:500px;height:400px;border:0;z-index:2147483647';
+			f.onload = () => setTimeout(() => ok(1), 300);
+			const move = () => { f.style.left = '0px' };
+			addEventListener('mousemove', move, {once: true, capture: true});
+			addEventListener('mousedown', move, {once: true, capture: true});
+			document.body.append(b, f);
+		})`)
+		frameEval(counter)
+		e := call("Oko.click", map[string]interface{}{"backendNodeId": node(`document.getElementById('tb')`), "button": "left", "clickCount": cc})
+		time.Sleep(300 * time.Millisecond)
+		if got := frameEval(`String(window.__d)`); got != "0" {
+			t.Fatalf("clickCount %d: the frame of another site got %s mousedowns (err %q)", cc, got, e)
+		}
+		if moved := eval(`document.querySelector('iframe.okoprobe').style.left`); e == "" && moved == "0px" && cc > 1 {
+			t.Fatalf("clickCount %d: the frame moved under the point and the clicks went on", cc)
+		} else if e != "" {
+			refused(fmt.Sprintf("clickCount %d with a frame moved in", cc), e, "over a frame", bound)
+		}
+	}
+
 	// A view scaled by emulation maps points differently: not relayed.
 	refused("emulation scale", call("Emulation.setDeviceMetricsOverride", map[string]interface{}{"width": 800, "height": 600, "deviceScaleFactor": 1, "mobile": false, "scale": 2}), "scale is not relayed")
 

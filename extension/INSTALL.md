@@ -207,7 +207,9 @@ server with a stub `chrome` object (`chrome.runtime.sendMessage` resolving to
   refuses an element in any frame, and sends the input itself: a click at a
   point the world (`elementFromPoint`) and Chrome's own hit test
   (`DOM.getNodeForLocation` in document coordinates, scroll from
-  `Page.getLayoutMetrics`) both place on the element and on no frame, keys and
+  `Page.getLayoutMetrics`, passing through `pointer-events: none` as real
+  input does) both place on the element and on no frame, checked again right
+  before every press, keys and
   text only while that element, or the page and no frame, holds focus (closed
   shadow roots searched through `DOM.describeNode`). oko commands cannot reach
   the world: its name prefix (`worldName`, `objectGroup`), its context ids,

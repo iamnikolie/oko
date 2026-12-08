@@ -204,7 +204,7 @@ const PIN_WORLD = 'oko-pin-';
 const pinWorlds = new Map(); // tabId -> { loaderId, ctx }: the world the check looks from
 const ownCtx = new Map(); // tabId -> Set of execution context ids of those worlds
 const ownUnique = new Map(); // tabId -> Set of their unique context ids
-const OWNER = /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME|PORTAL)$/;
+const OWNER = /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME|PORTAL)$/i; // nodeName is lower case in XHTML
 
 function ownSet(map, tabId) {
   if (!map.has(tabId)) map.set(tabId, new Set());
@@ -213,8 +213,10 @@ function ownSet(map, tabId) {
 
 // PIN_LIB is shared by the functions that run in the check's world: owner
 // (an element whose content is a frame), up (the shadow-including parent),
-// within (n is t or inside it, shadow trees included) and placed (why t is
-// not an element of the top document itself, or '').
+// within (n is t or inside it, shadow trees included), placed (why t is not
+// an element of the top document itself, or '') and verdict (why a click at
+// x, y would not reach t, or ''; open shadow roots under the point are
+// followed down, closed ones are left to Chrome's own hit test).
 const PIN_LIB = `
   const owner = ${OWNER};
   const up = (n) => n.parentNode || n.host || null;
@@ -223,12 +225,21 @@ const PIN_LIB = `
     if (!t || t.nodeType !== 1 || !t.isConnected) return 'gone';
     for (let r = t.getRootNode(); r !== document; r = r.host.getRootNode()) if (!r || !r.host) return 'frame';
     return owner.test(t.nodeName) ? 'owner' : '';
+  };
+  const verdict = (t, x, y) => {
+    let hit = t.getRootNode().elementFromPoint(x, y);
+    if (!hit) return 'outside';
+    for (let i = 0; i < 64 && hit.shadowRoot; i++) {
+      const h = hit.shadowRoot.elementFromPoint(x, y);
+      if (!h || h === hit) break;
+      hit = h;
+    }
+    return owner.test(hit.nodeName) ? 'over-frame' : within(t, hit) ? '' : 'covered';
   };`;
 
 // POINT_JS (on the target element, in the check's world): the integer
 // viewport point a click goes to (the middle of its visible part, or the
-// given fractions of its box) and why a click there would not reach the
-// element ('' when it would), or why there is no point.
+// given fractions of its box), or why there is none.
 const POINT_JS = `function (fx, fy) {${PIN_LIB}
   const why = placed(this);
   if (why) return why;
@@ -245,9 +256,13 @@ const POINT_JS = `function (fx, fy) {${PIN_LIB}
     }
   }
   if (!(x >= 0 && y >= 0 && x < vw && y < vh)) return 'outside';
-  const hit = this.getRootNode().elementFromPoint(x, y);
-  if (!hit) return 'outside';
-  return [x, y, owner.test(hit.nodeName) ? 'over-frame' : within(this, hit) ? '' : 'covered'];
+  return [x, y];
+}`;
+
+// AT_JS (on the target element, in the check's world): why a click at x, y
+// would not reach it, or ''.
+const AT_JS = `function (x, y) {${PIN_LIB}
+  return placed(this) || verdict(this, x, y);
 }`;
 
 // HIT_JS (on the node Chrome's hit test found, in the check's world): why a
@@ -381,7 +396,15 @@ async function okoInput(tabId, method, params, v) {
   const site = v.own ? 'oko' : v.pin ? 'the tab was handed to oko on ' + v.pin + ' and is bound to it' : 'the tab was handed to oko';
   const refusal = (why) => new Error(why + '; ' + site + ', so oko clicks and types only into the page itself, not into any frame');
   const group = PIN_WORLD + randomHex(6);
-  let point = null;
+  try {
+    return await okoSend(tabId, method, params, v, send, refusal, group);
+  } finally {
+    send('Runtime.releaseObjectGroup', { objectGroup: group }).catch(() => {});
+  }
+}
+
+async function okoSend(tabId, method, params, v, send, refusal, group) {
+  let point = null, recheck = null;
   try {
     const { frameTree } = await send('Page.getFrameTree', {});
     const top = frameTree.frame;
@@ -396,8 +419,11 @@ async function okoInput(tabId, method, params, v) {
           const { object } = await send('DOM.resolveNode', { backendNodeId: node, executionContextId: ctx, objectGroup: group });
           el = object.objectId;
         }
-        if (mouse) point = await clickPoint(send, top, ctx, el, params.at, group, refusal);
-        else await focusCheck(send, ctx, el, group, refusal);
+        if (mouse) {
+          point = await clickPoint(send, el, params.at, refusal);
+          recheck = () => hitCheck(send, top, ctx, el, point, group, refusal);
+          await recheck();
+        } else await focusCheck(send, ctx, el, group, refusal);
         break;
       } catch (e) {
         if (e.refused || i) throw e;
@@ -407,8 +433,6 @@ async function okoInput(tabId, method, params, v) {
   } catch (e) {
     if (e.refused) throw e;
     throw refusal('oko could not check where this input goes (' + String(e && e.message || e) + ')');
-  } finally {
-    send('Runtime.releaseObjectGroup', { objectGroup: group }).catch(() => {});
   }
   if (controlled.get(tabId) !== v) throw new Error('tab is not handed to oko (any more)');
   if (method === 'Oko.insertText') {
@@ -427,6 +451,15 @@ async function okoInput(tabId, method, params, v) {
   const button = BUTTONS[params.button] ? params.button : 'left';
   const count = Math.min(3, Math.max(1, Math.floor(Number(params.clickCount) || 1)));
   for (let i = 1; i <= count; i++) {
+    // The page saw the move (and any press before): it may have put a frame
+    // under the point since. Check again right before each press.
+    try {
+      await recheck();
+    } catch (e) {
+      if (e.refused) throw e;
+      throw refusal('oko could not check where this input goes (' + String(e && e.message || e) + ')');
+    }
+    if (controlled.get(tabId) !== v) throw new Error('tab is not handed to oko (any more)');
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons: BUTTONS[button], clickCount: i });
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: i });
   }
@@ -440,25 +473,31 @@ function refused(make, why) {
 }
 
 // clickPoint scrolls the element into view and returns the viewport point to
-// click, once both the check's world and Chrome's own hit test place it on
-// the element (not on a frame, not on something covering it).
-async function clickPoint(send, top, ctx, el, at, group, refusal) {
-  const make = (why) => refused(refusal, why);
+// click, from the check's world.
+async function clickPoint(send, el, at, refusal) {
   await send('DOM.scrollIntoViewIfNeeded', { objectId: el });
   const fr = Array.isArray(at) && at.length === 2 && at.every((n) => Number.isFinite(n)) ? at : [null, null];
   const r = await send('Runtime.callFunctionOn', { objectId: el, functionDeclaration: POINT_JS, arguments: [{ value: fr[0] }, { value: fr[1] }], returnByValue: true });
   if (r.exceptionDetails) throw new Error('the check failed');
   const p = r.result.value;
-  if (!Array.isArray(p)) throw make(String(p));
-  const [x, y, seen] = p;
-  // Chrome's own hit test at the same point, in document coordinates: the
-  // scroll comes from the layout viewport, which no page script can fake. A
-  // pinch-zoomed page maps points differently: refused.
+  if (!Array.isArray(p)) throw refused(refusal, String(p));
+  return p;
+}
+
+// hitCheck throws unless a click at point reaches el: Chrome's own hit test
+// and the check's world must both find el (or something inside it) there,
+// and no frame.
+async function hitCheck(send, top, ctx, el, [x, y], group, refusal) {
+  const make = (why) => refused(refusal, why);
+  // Chrome's hit test, in document coordinates: the scroll comes from the
+  // layout viewport, which no page script can fake. It passes through
+  // pointer-events:none as real input does, and sees into closed shadow
+  // roots. A pinch-zoomed page maps points differently: refused.
   const { cssLayoutViewport: lv, cssVisualViewport: vv } = await send('Page.getLayoutMetrics', {});
   if (!lv || !vv || Math.abs((vv.scale ?? 1) - 1) > 1e-3) throw make('the page is pinch-zoomed (zoom it back to 100%)');
   let loc = null;
   try {
-    loc = await send('DOM.getNodeForLocation', { x: x + Math.round(lv.pageX), y: y + Math.round(lv.pageY), includeUserAgentShadowDOM: false, ignorePointerEventsNone: true });
+    loc = await send('DOM.getNodeForLocation', { x: x + Math.round(lv.pageX), y: y + Math.round(lv.pageY), includeUserAgentShadowDOM: false, ignorePointerEventsNone: false });
   } catch (e) {
     if (!/no node/i.test(String(e && e.message || e))) throw e;
     throw make('outside');
@@ -468,10 +507,10 @@ async function clickPoint(send, top, ctx, el, at, group, refusal) {
   const h = await send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: HIT_JS, arguments: [{ objectId: el }], returnByValue: true });
   if (h.exceptionDetails) throw new Error('the hit check failed');
   if (h.result.value !== '') throw make(String(h.result.value));
-  // Chrome's hit test sees into closed shadow roots, so it names a frame
-  // first; the world's own verdict must agree as well.
-  if (seen) throw make(String(seen));
-  return [x, y];
+  // The world's own view must agree.
+  const w = await send('Runtime.callFunctionOn', { objectId: el, functionDeclaration: AT_JS, arguments: [{ value: x }, { value: y }], returnByValue: true });
+  if (w.exceptionDetails) throw new Error('the check failed');
+  if (w.result.value !== '') throw make(String(w.result.value));
 }
 
 // focusCheck throws unless keys and text would reach the page itself: no

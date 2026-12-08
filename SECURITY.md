@@ -49,9 +49,12 @@ Some things are known and by design rather than vulnerabilities:
   refused, and its events are not relayed. Open limits: screenshots show
   those frames' pixels; script on the page's own session reaches a frame of
   another host on the same site (`b.example.com` in a tab bound to
-  `a.example.com`, same renderer process), though no input goes into it; a
-  page script that moves a frame or focus in the moment between the check
-  and the event could still steer one click or key; a pinch-zoomed page is
+  `a.example.com`, same renderer process), though no input goes into it; the
+  click point is checked again right before every press, after the page has
+  seen the mouse move and any earlier press, but a page script that moves a
+  frame or focus in the moment between the last check and the event (on a
+  timer, not in answer to oko's own events) could still steer one press or
+  key; a pinch-zoomed page is
   not clicked, and emulation that scales or shifts the view is refused; an
   editor inside an iframe of the tab's own site cannot be typed into. "Let oko open its own tabs" lets oko open any site in that Chrome
   profile.
