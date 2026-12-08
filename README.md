@@ -173,7 +173,9 @@ profile, `oko watch on` back on.
 - Current tab is per caller session (`--session` / `$OKO_SESSION`, else
   `$CURSOR_CONVERSATION_ID`, `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID`, else a shared `default`), stored in
   `profiles/<name>/sessions/`. Agents sharing a profile get their own tabs;
-  navigating or closing another session's tab needs `--force`.
+  navigating or closing another session's tab needs `--force`. A tab that moved
+  to another origin since the session last looked blocks input, `eval` and
+  `upload` until the session reads it again (or passes `--force`).
 - Snapshots are built in the page: interactive elements get refs (`e12`) kept
   in a page-side map, stable across snapshots while the element lives.
 - Console history comes from Chrome's own replay on `Runtime.enable`, so

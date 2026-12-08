@@ -159,6 +159,5 @@ var reviveCmd = &cobra.Command{
 func init() {
 	trimCmd.Flags().IntVar(&trimKeep, "keep", 30, "always keep this many items at the end of the list")
 	trimCmd.Flags().BoolVar(&trimHide, "hide", false, "hide items instead of removing them")
-	reviveCmd.Flags().BoolVar(&forceFlag, "force", false, "revive a tab another session owns")
 	rootCmd.AddCommand(trimCmd, reviveCmd)
 }

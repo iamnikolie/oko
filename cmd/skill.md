@@ -261,9 +261,14 @@ oko status | up [--headless] [--lang en-US] [--proxy URL] [--idle 30m|off] | dow
   Never `close` or `open --force` a tab you did not open.
 - `oko: note: tab … navigated since your last command (was X, now Y)`: the page
   changed between your commands (redirect, or another caller on a shared
-  session). Check it is still the page you mean before acting.
+  session). Check it is still the page you mean before acting. When the tab
+  moved to another origin (scheme, host, port), commands that act on the page
+  (`click`, `hover`, `fill`, `type`, `press`, `scroll`, `upload`, `eval`) refuse:
+  run `snap` or `read` first (reading updates what you last saw), or pass
+  `--force`. Same-origin moves only print the note.
 - `--tab <id>` / `$OKO_TAB` acts on a specific tab without changing your current
-  one. Sessions idle for 6 h release their tabs.
+  one (the origin check above applies to it as well). Sessions idle for 6 h
+  release their tabs.
 - Idle close: a browser no oko command has driven for 10 min closes by itself
   (with its watcher and relay); the next command starts it again with the same
   logins, but open tabs are gone. A running command (`console --follow`,

@@ -102,6 +102,7 @@ func describe(el *rod.Element) string {
 // snapshot of the resulting page.
 func act(fn func(s *session, p *rod.Page) (string, error)) error {
 	return run(func(s *session) error {
+		s.writes = true
 		p, err := s.page()
 		if err != nil {
 			return err

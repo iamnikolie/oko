@@ -31,6 +31,15 @@ type session struct {
 	// looked is set once the command resolved the caller's current tab, so
 	// its URL is recorded for the next command's drift check.
 	looked bool
+	// writes is set by commands that act on the page (input, eval, upload):
+	// they refuse a tab that moved to another origin since the caller looked.
+	writes bool
+	// seenTab is the tab this command resolved (also under --tab); its URL is
+	// recorded as what the caller last saw.
+	seenTab proto.TargetTargetID
+	// seen maps tab id to the URL this session last saw there (lazy, see
+	// lastURL).
+	seen map[string]string
 	// launched is set when this command started the browser: its startup
 	// about:blank tab is free for the taking.
 	launched bool
@@ -186,12 +195,16 @@ func (s *session) page() (*rod.Page, error) {
 		live[string(t.TargetID)] = true
 	}
 	s.me.Prune(live)
+	s.pruneSeen(live)
 	var t *proto.TargetTargetInfo
 	if tabFlag != "" {
 		if t, err = matchTab(ts, tabFlag); err != nil {
 			return nil, err
 		}
 		if err := s.checkForeign(t.TargetID); err != nil {
+			return nil, err
+		}
+		if err := s.checkDrift(t); err != nil {
 			return nil, err
 		}
 	} else {
@@ -201,9 +214,8 @@ func (s *session) page() (*rod.Page, error) {
 				if err := s.checkForeign(t.TargetID); err != nil {
 					return nil, err
 				}
-				if s.me.URL != "" && t.URL != s.me.URL {
-					fmt.Fprintf(stderr, "oko: note: tab %s navigated since your last command (was %s, now %s)\n", shortID(t.TargetID), s.me.URL, t.URL)
-					s.me.URL = t.URL
+				if err := s.checkDrift(t); err != nil {
+					return nil, err
 				}
 			}
 		}
@@ -411,15 +423,29 @@ func shortSession(k string) string {
 	return k
 }
 
-// record saves this session's state after a command: the URL its current tab
-// ended at, for the next command's drift check.
+// record saves this session's state after a command: the URL the tabs it
+// looked at ended at, for the next command's drift check.
 func (s *session) record() {
+	ids := map[string]bool{}
 	if s.looked && s.me.Tab != "" {
+		ids[s.me.Tab] = true
+	}
+	if s.seenTab != "" {
+		ids[string(s.seenTab)] = true
+	}
+	if len(ids) > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		if r, err := (proto.TargetGetTargetInfo{TargetID: proto.TargetTargetID(s.me.Tab)}).Call(s.b.Context(ctx)); err == nil {
-			s.me.URL = r.TargetInfo.URL
+		seen := s.seenURLs()
+		for id := range ids {
+			if r, err := (proto.TargetGetTargetInfo{TargetID: proto.TargetTargetID(id)}).Call(s.b.Context(ctx)); err == nil {
+				if id == s.me.Tab {
+					s.me.URL = r.TargetInfo.URL
+				}
+				seen[id] = r.TargetInfo.URL
+			}
 		}
+		s.saveSeen()
 	}
 	_ = s.me.Save()
 }

@@ -307,10 +307,7 @@ var tabCmd = &cobra.Command{
 	},
 }
 
-var (
-	tabFront  bool
-	forceFlag bool
-)
+var tabFront bool
 
 var (
 	openNew  bool
@@ -458,8 +455,6 @@ func init() {
 	upCmd.Flags().BoolVar(&upNativeSelects, "native-selects", false, "keep native <select> popups in recordings and --human runs, remembered (--native-selects=false to undo)")
 	upCmd.Flags().StringVar(&upLang, "lang", "", "browser language for this profile, remembered (e.g. en-US; 'system' to clear)")
 	openCmd.Flags().BoolVarP(&openNew, "new", "n", false, "open in a new background window, owned by this session, and make it current")
-	openCmd.Flags().BoolVar(&forceFlag, "force", false, "navigate a tab another session owns")
-	closeCmd.Flags().BoolVar(&forceFlag, "force", false, "close a tab another session owns")
 	tabCmd.Flags().BoolVar(&tabFront, "front", false, "also switch the browser window to this tab (raises Chrome)")
 	openCmd.Flags().BoolVarP(&openSnap, "snap", "s", false, "print a snapshot after load")
 	openCmd.Flags().IntVar(&snapMax, "max", 400, "snapshot item limit (with --snap)")

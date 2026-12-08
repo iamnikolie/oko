@@ -37,6 +37,7 @@ var (
 	timeout      time.Duration
 	dialogPolicy string
 	dialogText   string
+	forceFlag    bool
 )
 
 var (
@@ -102,5 +103,6 @@ func init() {
 	pf.DurationVar(&timeout, "timeout", 20*time.Second, "overall command timeout")
 	pf.StringVar(&dialogPolicy, "dialog", envOr("OKO_DIALOG", "accept"), "answer confirm/prompt/beforeunload dialogs: accept or dismiss [$OKO_DIALOG]")
 	pf.StringVar(&dialogText, "prompt-text", "", "text to answer prompt() dialogs with")
+	pf.BoolVar(&forceFlag, "force", false, "take a tab another session owns (open, close, revive), or act on a page whose origin changed since your last command")
 	pf.BoolVar(&humanFlag, "human", os.Getenv("OKO_HUMAN") == "1", "human-like input: curved mouse moves, wheel scrolling, typing rhythm [$OKO_HUMAN=1]; 'oko up --human' makes it the profile default")
 }

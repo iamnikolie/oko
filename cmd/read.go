@@ -456,6 +456,7 @@ var evalCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		js := strings.TrimSpace(args[0])
 		return run(func(s *session) error {
+			s.writes = true
 			p, err := s.page()
 			if err != nil {
 				return err
