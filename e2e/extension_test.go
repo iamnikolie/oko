@@ -325,7 +325,7 @@ func TestExtensionProfile(t *testing.T) {
 	// Hand over a tab: the main commands work on it unchanged.
 	form := h.openTab(base + "/form.html")
 	h.mustJS(fmt.Sprintf("oko.giveTab(%d)", form))
-	if got := h.mustJS(fmt.Sprintf(`Promise.all([chrome.action.getTitle({tabId: %d}), chrome.action.getBadgeText({}), chrome.action.getTitle({})]).then((v) => v.join("|"))`, form)); got != `"oko controls this tab||oko"` {
+	if got := h.mustJS(fmt.Sprintf(`Promise.all([chrome.action.getTitle({tabId: %d}), chrome.action.getBadgeText({}), chrome.action.getTitle({})]).then((v) => v.join("|"))`, form)); got != `"oko controls this tab while it shows `+strings.TrimPrefix(base, "http://")+`||oko"` {
 		t.Fatalf("toolbar for a held tab: %s", got)
 	}
 	waitFor(t, func() bool { return strings.Contains(oko(t, "ext", "status"), "tabs handed to oko: 1") })
