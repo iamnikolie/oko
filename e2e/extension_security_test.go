@@ -581,12 +581,42 @@ func TestExtensionSiteAndCredentials(t *testing.T) {
 	if _, e := r.call(sid, "Page.navigate", map[string]interface{}{"url": base + "/cards.html"}); e != "" {
 		t.Fatalf("navigate on the same site: %s", e)
 	}
-	// The page leaves by itself: oko lets go of the tab and says why.
+	// Frames are bound too: a frame of another site that the command itself
+	// puts into the page is not driven, neither by attaching to its target
+	// nor through its own session id, in the bridge or the extension.
 	time.Sleep(500 * time.Millisecond)
+	if _, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"awaitPromise": true,
+		"expression": `new Promise((ok) => { const f = document.createElement('iframe'); f.src = ` + strconv.Quote(alt+"/frame-child.html") +
+			`; f.onload = () => ok(1); document.body.appendChild(f); })`}); e != "" {
+		t.Fatal(e)
+	}
+	frameID := frameOf(t, r, sid, "iframe")
+	if res, e := r.call("", "Target.attachToTarget", map[string]interface{}{"targetId": frameID, "flatten": true}); !strings.Contains(e, "bound to it") {
+		t.Fatalf("attached to a frame of another site: %s %s", res, e)
+	}
+	child := childSession(t, r, frameID)
+	if res, e := r.call(child, "Runtime.evaluate", map[string]interface{}{"expression": "document.cookie"}); !strings.Contains(e, "bound to it") {
+		t.Fatalf("drove a frame of another site through its own session id: %s %s", res, e)
+	}
+	if _, err := h.js(fmt.Sprintf(`oko._op({op:'cdp', tabId:%d, sessionId:%q, method:'Runtime.evaluate', params:{expression:'1'}})`, tab, child)); err == nil || !strings.Contains(err.Error(), "bound to it") {
+		t.Fatalf("drove a frame of another site in the extension: %v", err)
+	}
+	// The page leaves by itself: oko lets go of the tab and says why, before
+	// anything of the other site's page reaches oko.
+	time.Sleep(500 * time.Millisecond)
+	if _, e := r.call(sid, "Page.enable", map[string]interface{}{}); e != "" {
+		t.Fatal(e)
+	}
 	if _, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"expression": "location.href = " + strconv.Quote(alt+"/article.html")}); e != "" {
 		t.Fatal(e)
 	}
 	waitFor(t, func() bool { return strings.Contains(oko(t, "ext", "status"), "tabs handed to oko: none") })
+	time.Sleep(500 * time.Millisecond)
+	for _, line := range strings.Split(r.seen(), "\n") {
+		if strings.Contains(line, `"method":"Page.frameNavigated"`) && strings.Contains(line, alt) {
+			t.Fatalf("an event of the page on the other site reached oko: %.300s", line)
+		}
+	}
 	var after struct {
 		Released map[string]string `json:"released"`
 	}
@@ -597,4 +627,68 @@ func TestExtensionSiteAndCredentials(t *testing.T) {
 	if _, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"expression": "document.cookie"}); e == "" {
 		t.Fatal("the released tab still answers")
 	}
+}
+
+// frameOf is the frame id of the first element matching sel in the page of
+// session sid.
+func frameOf(t *testing.T, r *rawCDP, sid, sel string) string {
+	t.Helper()
+	res, e := r.call(sid, "DOM.getDocument", map[string]interface{}{})
+	if e != "" {
+		t.Fatal(e)
+	}
+	var doc struct {
+		Root struct {
+			NodeID int `json:"nodeId"`
+		} `json:"root"`
+	}
+	_ = json.Unmarshal(res, &doc)
+	res, e = r.call(sid, "DOM.querySelector", map[string]interface{}{"nodeId": doc.Root.NodeID, "selector": sel})
+	if e != "" {
+		t.Fatal(e)
+	}
+	var q struct {
+		NodeID int `json:"nodeId"`
+	}
+	_ = json.Unmarshal(res, &q)
+	res, e = r.call(sid, "DOM.describeNode", map[string]interface{}{"nodeId": q.NodeID})
+	if e != "" {
+		t.Fatal(e)
+	}
+	var d struct {
+		Node struct {
+			FrameID string `json:"frameId"`
+		} `json:"node"`
+	}
+	_ = json.Unmarshal(res, &d)
+	if d.Node.FrameID == "" {
+		t.Fatalf("%s has no frame: %s", sel, res)
+	}
+	return d.Node.FrameID
+}
+
+// childSession is the real session id Chrome gave the child target
+// targetID, from the Target.attachedToTarget events r has seen.
+func childSession(t *testing.T, r *rawCDP, targetID string) string {
+	t.Helper()
+	var sid string
+	waitFor(t, func() bool {
+		for _, line := range strings.Split(r.seen(), "\n") {
+			var ev struct {
+				Method string `json:"method"`
+				Params struct {
+					SessionID  string `json:"sessionId"`
+					TargetInfo struct {
+						TargetID string `json:"targetId"`
+					} `json:"targetInfo"`
+				} `json:"params"`
+			}
+			if json.Unmarshal([]byte(line), &ev) == nil && ev.Method == "Target.attachedToTarget" && ev.Params.TargetInfo.TargetID == targetID {
+				sid = ev.Params.SessionID
+				return true
+			}
+		}
+		return false
+	})
+	return sid
 }

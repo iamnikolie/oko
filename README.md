@@ -50,8 +50,10 @@ port. The oko extension (MV3, in [`extension/`](extension/), embedded in the
 binary) closes that gap: you hand a tab over in its popup, and `oko -p mine …`
 drives that tab through a bridge on 127.0.0.1 — the same commands, your logins.
 oko only ever sees tabs you handed over, and each stays on the site it was
-handed over on: oko cannot send it to another site, and lets go of it when the
-page goes to one (hand it over again there). Within that site oko has what the
+handed over on: oko cannot send it to another site, does not drive frames of
+other sites inside it (an embedded widget of another site is listed, not read),
+and lets go of it when the page goes to one (hand it over again there). Within
+that site oko has what the
 page has — its DOM, script-readable cookies and storage, requests made as you —
 so hand over only sites you would let an agent use. Opening its own tabs is an
 opt-in, and lets oko open any site in that Chrome profile.

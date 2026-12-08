@@ -25,7 +25,9 @@ const PROTOCOL = '1.3';
 // restarts. pin is the site a handed-over tab is bound to (see leftPin).
 const controlled = new Map();
 const lastRelease = new Map(); // tabId -> reason, shown in the popup
-const children = new Map(); // tabId -> Set of child session ids (frames)
+// tabId -> Map of child session id (out-of-process frames, workers) ->
+// { targetId, url }: url is the page the child shows, as Chrome last said.
+const children = new Map();
 let loaded = null;
 
 let ws = null; // the socket being set up or in use
@@ -167,6 +169,19 @@ function leftPin(v, url) {
   return host === v.pin ? '' : 'it left ' + v.pin + ' for ' + host;
 }
 
+// frameOffPin explains why a frame of a handed-over tab that shows url may
+// not be driven, or returns ''. The tab's site binds its frames too: a frame
+// of another site (one the page embeds, or one a command put there) would
+// give oko that site with the user's cookies for it. A frame whose page is
+// not known is refused as well.
+function frameOffPin(v, url) {
+  if (!v || v.own || !v.pin) return '';
+  const host = hostOf(url);
+  if (host === v.pin) return '';
+  return 'this frame shows ' + (host || 'a page oko cannot place') + '; the tab was handed to oko on ' + v.pin +
+    ' and is bound to it, so oko drives only frames of ' + v.pin;
+}
+
 // navigateDenied explains why a tab may not be sent to url, or returns ''.
 function navigateDenied(v, url) {
   const host = hostOf(url);
@@ -195,10 +210,21 @@ export async function giveTab(tabId, own = false) {
 
 export async function releaseTab(tabId, reason = 'taken back in the popup') {
   await load();
-  if (!controlled.has(tabId)) return;
+  await letGo(tabId, reason);
+}
+
+// letGo stops holding tabId before it returns (nothing awaits before the
+// maps change, so no later event or command of the tab gets through), then
+// detaches. Callers have load()ed.
+function letGo(tabId, reason) {
+  if (!controlled.has(tabId)) return Promise.resolve();
   controlled.delete(tabId);
   children.delete(tabId);
   lastRelease.set(tabId, reason);
+  return detachTab(tabId);
+}
+
+async function detachTab(tabId) {
   // Detach first: a failed storage write must not leave the debugger on a tab
   // oko no longer tracks. A stale stored entry is harmless, since load() keeps
   // only tabs that are still attached.
@@ -540,7 +566,12 @@ async function reply(m) {
 // denied explains why the bridge may not run method on a tab, or returns ''.
 // The bridge applies the same policy; this is the extension's own check.
 function denied(tabId, sessionId, method, params, v) {
-  if (sessionId && !children.get(tabId)?.has(sessionId)) return 'not a frame of this tab';
+  if (sessionId) {
+    const f = children.get(tabId)?.get(sessionId);
+    if (!f) return 'not a frame of this tab';
+    const off = frameOffPin(v, f.url);
+    if (off) return off;
+  }
   if (BRIDGE_METHODS.has(method)) {
     if (method === 'Target.setAutoAttach') {
       const keys = Object.keys(params).sort().join(',');
@@ -579,6 +610,8 @@ async function op(m) {
         await releaseTab(m.tabId, left);
         throw new Error('oko let go of this tab: ' + left + '. Hand it over again to drive that site');
       }
+      // Let go of while the page was looked up (see letGo).
+      if (controlled.get(m.tabId) !== v) throw new Error('tab is not handed to oko (any more)');
       const why = denied(m.tabId, m.sessionId, m.method, m.params || {}, v);
       if (why) throw new Error(why);
       const target = m.sessionId ? { tabId: m.tabId, sessionId: m.sessionId } : { tabId: m.tabId };
@@ -642,16 +675,34 @@ export async function state() {
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (source.tabId === undefined || !controlled.has(source.tabId)) return;
-  if (!source.sessionId && method === 'Target.attachedToTarget' && params?.sessionId) {
-    if (!children.has(source.tabId)) children.set(source.tabId, new Set());
-    children.get(source.tabId).add(params.sessionId);
-  }
-  if (!source.sessionId && method === 'Target.detachedFromTarget' && params?.sessionId) {
-    children.get(source.tabId)?.delete(params.sessionId);
+  const tabId = source.tabId;
+  const top = method === 'Page.frameNavigated' && params?.frame && !params.frame.parentId;
+  if (!source.sessionId) {
+    if (method === 'Target.attachedToTarget' && params?.sessionId) {
+      if (!children.has(tabId)) children.set(tabId, new Map());
+      children.get(tabId).set(params.sessionId, { targetId: params.targetInfo?.targetId || '', url: params.targetInfo?.url || '' });
+    } else if (method === 'Target.detachedFromTarget' && params?.sessionId) {
+      children.get(tabId)?.delete(params.sessionId);
+    } else if (method === 'Target.targetInfoChanged' && params?.targetInfo?.targetId) {
+      for (const f of children.get(tabId)?.values() || []) {
+        if (f.targetId === params.targetInfo.targetId) f.url = params.targetInfo.url || '';
+      }
+    } else if (top) {
+      // The tab's page moved to another site: let go of it now, before this
+      // event or any after it reaches oko (tabs.onUpdated comes later).
+      const left = leftPin(controlled.get(tabId), params.frame.url || '');
+      if (left) {
+        letGo(tabId, left);
+        return;
+      }
+    }
+  } else if (top) {
+    const f = children.get(tabId)?.get(source.sessionId);
+    if (f) f.url = params.frame.url || '';
   }
   const clean = scrubEvent(method, params || {});
   if (!clean) return;
-  send({ ev: 'cdp', tabId: source.tabId, sessionId: source.sessionId || '', method, params: clean });
+  send({ ev: 'cdp', tabId, sessionId: source.sessionId || '', method, params: clean });
 });
 
 chrome.debugger.onDetach.addListener((source, reason) => {

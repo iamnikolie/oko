@@ -222,6 +222,10 @@ func snapshot(p *rod.Page, o snapOpts) error {
 		fs, frs := frameSnapshots(p, o)
 		for i, fr := range frs {
 			fmt.Fprintf(stdout, "-- frame f%d %q (%s) --\n", i+1, fs[i].Title, fs[i].Origin)
+			if fr == nil && fs[i].Why != "" {
+				fmt.Fprintf(stdout, "  (not driven: %s)\n", fs[i].Why)
+				continue
+			}
 			if fr == nil {
 				fmt.Fprintln(stdout, "  (could not read this frame)")
 				continue

@@ -34,8 +34,11 @@ Some things are known and by design rather than vulnerabilities:
   to that site. The tab is bound to the site it was handed over on, Cookie and
   Authorization headers are removed from the network events oko receives, and
   no cookie, storage or browser-level CDP method reaches the tab. Frames of
-  other sites that the page embeds are reachable inside it. "Let oko open its
-  own tabs" lets oko open any site in that Chrome profile.
+  other sites inside the tab (ones the page embeds or a command injects) are
+  not driven; a frame of another host on the same site (`b.example.com` in a
+  tab bound to `a.example.com`) runs in the page's process and stays
+  reachable. "Let oko open its own tabs" lets oko open any site in that Chrome
+  profile.
 - **Page content is third-party input.** `read`, `snap`, `console` and `net`
   print what websites put there, unsanitized. An agent reading it should treat
   it as untrusted (prompt injection).

@@ -708,3 +708,74 @@ func TestFrameTarget(t *testing.T) {
 		t.Fatal("a command never attached to the tab drove its frame")
 	}
 }
+
+// A tab handed over on a site is bound to it, frames included: a frame of
+// another site in it (one the page embeds or one a command injected) is not
+// driven, neither through a session the bridge hands out nor through the
+// frame's own session id.
+func TestFramePinned(t *testing.T) {
+	b := newTestBridge(t)
+	e := paired(t, b)
+	e.mu.Lock()
+	e.answer = func(r extReq) (interface{}, string) {
+		if r.Method == "Target.setAutoAttach" {
+			go func() {
+				for _, f := range []map[string]string{
+					{"sessionId": "CHILDB", "targetId": "FRAMEB", "url": "https://b.example/login"},
+					{"sessionId": "CHILDA", "targetId": "FRAMEA", "url": "https://a.example/widget"},
+					{"sessionId": "CHILDX", "targetId": "FRAMEX", "url": ""},
+				} {
+					_ = e.send(map[string]interface{}{"ev": "cdp", "tabId": 7, "method": "Target.attachedToTarget",
+						"params": map[string]interface{}{"sessionId": f["sessionId"], "targetInfo": map[string]string{"targetId": f["targetId"], "type": "iframe", "url": f["url"]}}})
+				}
+			}()
+		}
+		return map[string]interface{}{}, ""
+	}
+	e.mu.Unlock()
+	e.tabs(t, false, Tab{TabID: 7, TargetID: "T7", URL: "https://a.example/", Pin: "a.example"})
+	waitUntil(t, func() bool { return len(b.srv.Status(DefaultName).Tabs) == 1 })
+	c := dialCDP(t, b)
+	for _, id := range []string{"FRAMEB", "FRAMEX"} {
+		if _, err := c.call(t, "", "Target.attachToTarget", map[string]interface{}{"targetId": id, "flatten": true}); err == nil || !strings.Contains(err.Error(), "bound to it") {
+			t.Fatalf("attaching to frame %s of a tab bound to a.example: %v", id, err)
+		}
+	}
+	// A frame of the tab's own site works.
+	r, err := c.call(t, "", "Target.attachToTarget", map[string]interface{}{"targetId": "FRAMEA", "flatten": true})
+	if err != nil {
+		t.Fatalf("same-site frame: %v", err)
+	}
+	sa := r["sessionId"].(string)
+	if _, err := c.call(t, sa, "Runtime.evaluate", map[string]string{"expression": "1"}); err != nil {
+		t.Fatalf("same-site frame command: %v", err)
+	}
+	// The frame's own session ids, from a command attached to the tab.
+	if _, err := c.call(t, "", "Target.attachToTarget", map[string]interface{}{"targetId": "T7", "flatten": true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.call(t, "CHILDB", "Runtime.evaluate", map[string]string{"expression": "2"}); err == nil || !strings.Contains(err.Error(), "b.example") {
+		t.Fatalf("other-site frame through its own session id: %v", err)
+	}
+	if _, err := c.call(t, "CHILDA", "Runtime.evaluate", map[string]string{"expression": "3"}); err != nil {
+		t.Fatalf("same-site frame through its own session id: %v", err)
+	}
+	// The same-site frame moves to another site: it is no longer driven.
+	_ = e.send(map[string]interface{}{"ev": "cdp", "tabId": 7, "sessionId": "CHILDA", "method": "Page.frameNavigated",
+		"params": map[string]interface{}{"frame": map[string]string{"id": "FRAMEA", "url": "https://b.example/"}}})
+	waitUntil(t, func() bool {
+		_, err := c.call(t, sa, "Runtime.evaluate", map[string]string{"expression": "4"})
+		return err != nil && strings.Contains(err.Error(), "b.example")
+	})
+	_ = e.send(map[string]interface{}{"ev": "cdp", "tabId": 7, "method": "Target.targetInfoChanged",
+		"params": map[string]interface{}{"targetInfo": map[string]string{"targetId": "FRAMEA", "type": "iframe", "url": "https://a.example/back"}}})
+	waitUntil(t, func() bool {
+		_, err := c.call(t, sa, "Runtime.evaluate", map[string]string{"expression": "5"})
+		return err == nil
+	})
+	for _, op := range e.seen("Runtime.evaluate") {
+		if op.SessionID == "CHILDB" || op.SessionID == "CHILDX" {
+			t.Fatalf("a command reached an off-site frame: %+v", op)
+		}
+	}
+}

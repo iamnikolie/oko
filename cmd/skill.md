@@ -334,7 +334,9 @@ oko ext release          # give back this Chrome profile's tabs;  oko ext unpair
   press "Give this tab to oko". Never ask them to hand over banking or email.
 - A handed-over tab is bound to its site (host): `open` to another site is
   refused ("bound to"), and when the page itself goes to another site (a link,
-  a redirect, a login on another domain) oko lets go of the tab. Ask the user
+  a redirect, a login on another domain) oko lets go of the tab. Frames of
+  other sites inside it are not driven: `snap` lists them as
+  `(not driven: this frame shows …)` and their refs are refused. Ask the user
   to hand over a tab on that site; tabs oko opened itself are not bound.
 - `open --new`, `revive` and other new-tab paths need the popup's opt-in
   "Let oko open its own tabs"; such tabs go into an orange "oko" group.
@@ -369,7 +371,8 @@ oko ext release          # give back this Chrome profile's tabs;  oko ext unpair
   (payment widgets, embedded forms) follow the page as `-- frame f1 "Title"
   (origin) --` with refs like `f1e3`, which work in every command; `read`
   appends them as `## Frame f1: Title`. Frame numbers come from the latest
-  snap/read of the page.
+  snap/read of the page. In a handed-over tab of your own Chrome, frames of
+  another site are listed but not driven (the tab is bound to its site).
 - Screenshots of a background tab bring it to front first.
 - The profile's Chrome has a debugging port on 127.0.0.1: any local process can
   drive it. Do not log that profile into banking or primary email.

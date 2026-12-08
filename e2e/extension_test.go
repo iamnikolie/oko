@@ -369,15 +369,19 @@ func TestExtensionProfile(t *testing.T) {
 	oko(t, "-p", "mine", "upload", "#f", file)
 	must(t, oko(t, "-p", "mine", "text", "#out"), "got note.txt")
 
-	// Cross-origin frames run in their own target: a child session through
-	// the same debugger attachment.
+	// A frame of another site runs in its own target. A handed-over tab is
+	// bound to the site it was handed over on, frames included: oko lists
+	// the frame and says why it does not drive it (TestCrossOriginFrame
+	// drives such frames on a Chrome oko launched).
 	oko(t, "-p", "mine", "open", base+"/frames.html?"+alt)
 	oko(t, "-p", "mine", "wait", "iframe")
+	waitFor(t, func() bool {
+		return strings.Contains(oko(t, "-p", "mine", "eval", "document.getElementById('pay').src"), "frame-child")
+	})
 	fs := oko(t, "-p", "mine", "snap")
-	must(t, fs, `-- frame f1 "Payment"`)
-	oko(t, "-p", "mine", "fill", ref(t, fs, `textbox "Card number"`), "4242")
-	oko(t, "-p", "mine", "click", ref(t, fs, `button "Pay"`))
-	must(t, oko(t, "-p", "mine", "snap", "--text"), "paid 4242")
+	must(t, fs, `-- frame f1 "Payment"`, "(not driven: this frame shows", "bound to it")
+	mustNot(t, fs, `textbox "Card number"`)
+	must(t, oko(t, "!", "-p", "mine", "fill", "f1e1", "4242"), "bound to it")
 
 	oko(t, "-p", "mine", "open", base+"/form.html")
 	must(t, oko(t, "-p", "mine", "console"), "boot")

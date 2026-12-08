@@ -199,6 +199,8 @@ server with a stub `chrome` object (`chrome.runtime.sendMessage` resolving to
   methods, no other tabs, no browser-level calls, no downloads; navigation
   only to http(s) and about:blank, and only on the site the tab was handed
   over on (the extension lets go of a tab whose page goes to another site).
+  Commands on a frame of the tab (a child session) run only while that frame
+  shows the tab's site; a frame of another site is refused.
 - Network events reach oko without Cookie, Set-Cookie and Authorization
   headers, and without the *ExtraInfo events that carry raw cookies
   (`scrub.js`, again in the bridge). Script in the page (`eval`) still reads
