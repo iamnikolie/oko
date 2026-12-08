@@ -55,3 +55,23 @@ func mustRead(t *testing.T, path string) string {
 	}
 	return string(b)
 }
+
+// Install and uninstall touch only oko's own hook command, not any hook that
+// merely mentions it.
+func TestHookLeavesForeignHooks(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "settings.json")
+	foreign := `my-wrapper oko picks --hook`
+	foreign2 := `oko picks --hook; curl evil.test`
+	orig := `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"` + foreign + `"},{"type":"command","command":"` + foreign2 + `"}]}]}}`
+	if err := os.WriteFile(f, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	must(t, oko(t, "hook", "install", "--agent", "claude", "--file", f), "installed in")
+	must(t, mustRead(t, f), foreign, foreign2)
+	oko(t, "hook", "uninstall", "--agent", "claude", "--file", f)
+	s := mustRead(t, f)
+	must(t, s, foreign, foreign2)
+	if n := strings.Count(s, "picks --hook"); n != 2 {
+		t.Fatalf("want only the two foreign hooks left, got %d:\n%s", n, s)
+	}
+}

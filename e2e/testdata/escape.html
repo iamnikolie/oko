@@ -1,0 +1,12 @@
+<!doctype html><html><head><title>plain</title></head><body>
+<h1 id="h">Heading</h1>
+<p id="p">visible</p>
+<script>
+// Terminal escapes in everything a page can print: colour, OSC window title,
+// a cursor move, a bell.
+var ESC = String.fromCharCode(27), BEL = String.fromCharCode(7);
+document.title = 'T' + ESC + '[31mred' + ESC + '[0m' + ESC + ']0;pwned' + BEL + 'end';
+document.getElementById('p').textContent = 'A' + ESC + '[2J' + ESC + '[1;1Hspoof' + BEL + 'B';
+console.log('log' + ESC + '[31mRED' + ESC + ']0;pwned' + BEL + 'END');
+</script>
+</body></html>

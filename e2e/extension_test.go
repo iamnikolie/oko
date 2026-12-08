@@ -348,7 +348,10 @@ func TestExtensionProfile(t *testing.T) {
 	oko(t, "-p", "mine", "press", "Enter")
 	must(t, oko(t, "-p", "mine", "eval", "document.getElementById('notes').textContent"), "typed")
 	oko(t, "-p", "mine", "scroll")
-	must(t, oko(t, "-p", "mine", "click", "text=Confirm me"), "accepted")
+	// The user's own Chrome: a page's confirm() is declined unless asked for.
+	// The user's own Chrome: a page's confirm() is declined unless asked for.
+	must(t, oko(t, "-p", "mine", "click", "text=Confirm me"), "dismissed")
+	must(t, oko(t, "-p", "mine", "--dialog", "accept", "click", "text=declined"), "accepted")
 	shot := strings.TrimSpace(oko(t, "-p", "mine", "shot"))
 	if fi, err := os.Stat(strings.Fields(shot)[0]); err != nil || fi.Size() < 1000 {
 		t.Fatalf("shot: %v %s", err, shot)
@@ -359,8 +362,10 @@ func TestExtensionProfile(t *testing.T) {
 	oko(t, "-p", "mine", "back")
 	oko(t, "-p", "mine", "wait", "#email")
 	oko(t, "-p", "mine", "open", base+"/upload.html")
-	file := filepath.Join(t.TempDir(), "note.txt")
+	updir := t.TempDir()
+	file := filepath.Join(updir, "note.txt")
 	_ = os.WriteFile(file, []byte("hi"), 0o600)
+	t.Setenv("OKO_UPLOAD_ROOTS", updir)
 	oko(t, "-p", "mine", "upload", "#f", file)
 	must(t, oko(t, "-p", "mine", "text", "#out"), "got note.txt")
 

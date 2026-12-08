@@ -179,7 +179,9 @@ profile, `oko watch on` back on.
 - Current tab is per caller session (`--session` / `$OKO_SESSION`, else
   `$CURSOR_CONVERSATION_ID`, `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID`, else a shared `default`), stored in
   `profiles/<name>/sessions/`. Agents sharing a profile get their own tabs;
-  navigating or closing another session's tab needs `--force`.
+  navigating or closing another session's tab needs `--force`. A tab that moved
+  to another origin since the session last looked blocks input, `eval` and
+  `upload` until the session reads it again (or passes `--force`).
 - Snapshots are built in the page: interactive elements get refs (`e12`) kept
   in a page-side map, stable across snapshots while the element lives.
 - Console history comes from Chrome's own replay on `Runtime.enable`, so
@@ -202,7 +204,13 @@ profile, `oko watch on` back on.
 - Commands hold a shared lock on the profile while they run; the idle
   closer closes the browser only when it can take that lock alone.
 - JS dialogs are answered during every command (they would otherwise freeze
-  the tab) and reported.
+  the tab) and reported: accepted by default, dismissed on an extension
+  profile (your own Chrome) unless `--dialog accept` / `$OKO_DIALOG` says so.
+
+`oko upload` reads only files under the current directory or a directory in
+`$OKO_UPLOAD_ROOTS` (a path list), after resolving symlinks, and never from
+`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.oko`, `~/.claude*`, `~/.codex`, `~/.config`,
+`~/.netrc` or `~/.docker`.
 
 Security: anything local can drive a Chrome with an open debugging port. Keep
 banking and primary accounts out of oko profiles.

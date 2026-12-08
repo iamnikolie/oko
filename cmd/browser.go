@@ -307,14 +307,12 @@ var tabCmd = &cobra.Command{
 	},
 }
 
-var (
-	tabFront  bool
-	forceFlag bool
-)
+var tabFront bool
 
 var (
-	openNew  bool
-	openSnap bool
+	openNew       bool
+	openSnap      bool
+	openAllowFile bool
 )
 
 var schemeRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
@@ -330,12 +328,35 @@ func normalizeURL(u string) string {
 	return "https://" + u
 }
 
+// checkOpenURL limits what open sends the browser: http(s) and about:blank,
+// plus file: when asked for. javascript:, data:, chrome:, view-source: and the
+// rest never run from an agent's command line.
+func checkOpenURL(u string, allowFile bool) error {
+	m := schemeRe.FindString(u)
+	scheme := strings.ToLower(strings.TrimSuffix(m, ":"))
+	switch {
+	case scheme == "http" || scheme == "https", u == "about:blank":
+		return nil
+	case scheme == "file" && allowFile:
+		return nil
+	case scheme == "file":
+		return fmt.Errorf("open: file: URLs are not allowed without --allow-file")
+	}
+	return fmt.Errorf("open: %q URLs are not allowed (http, https and about:blank only; file: needs --allow-file)", m)
+}
+
 var openCmd = &cobra.Command{
 	Use:   "open <url>",
 	Short: "Navigate your current tab (or a --new window) and wait for load",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		url := normalizeURL(args[0])
+		// An extension profile has its own, narrower rule in the bridge.
+		if p, err := chrome.Load(profileName); err == nil && !p.State.Extension {
+			if err := checkOpenURL(url, openAllowFile); err != nil {
+				return err
+			}
+		}
 		return run(func(s *session) error {
 			var p *rod.Page
 			var err error
@@ -458,9 +479,8 @@ func init() {
 	upCmd.Flags().BoolVar(&upNativeSelects, "native-selects", false, "keep native <select> popups in recordings and --human runs, remembered (--native-selects=false to undo)")
 	upCmd.Flags().StringVar(&upLang, "lang", "", "browser language for this profile, remembered (e.g. en-US; 'system' to clear)")
 	openCmd.Flags().BoolVarP(&openNew, "new", "n", false, "open in a new background window, owned by this session, and make it current")
-	openCmd.Flags().BoolVar(&forceFlag, "force", false, "navigate a tab another session owns")
-	closeCmd.Flags().BoolVar(&forceFlag, "force", false, "close a tab another session owns")
 	tabCmd.Flags().BoolVar(&tabFront, "front", false, "also switch the browser window to this tab (raises Chrome)")
+	openCmd.Flags().BoolVar(&openAllowFile, "allow-file", false, "allow file: URLs (read local files in the browser)")
 	openCmd.Flags().BoolVarP(&openSnap, "snap", "s", false, "print a snapshot after load")
 	openCmd.Flags().IntVar(&snapMax, "max", 400, "snapshot item limit (with --snap)")
 
