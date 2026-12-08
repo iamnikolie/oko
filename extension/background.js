@@ -182,6 +182,128 @@ function frameOffPin(v, url) {
     ' and is bound to it, so oko drives only frames of ' + v.pin;
 }
 
+// Input sent to a tab's own page lands where Chrome routes it: a click in
+// whatever frame is under the point, keys and text in the frame that holds
+// focus. A frame of another site there would be driven with the user's
+// session for that site, so inputDenied looks first.
+const INPUT_METHODS = new Set(['Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'Input.insertText']);
+const PIN_WORLD = 'oko-pin';
+const pinWorlds = new Map(); // tabId -> { loaderId, ctx }: the isolated world inputDenied looks from
+
+// TARGET_JS runs in an isolated world (the page's script cannot change what
+// it sees): the element a click at (x, y) hits, or that holds focus when x is
+// undefined, followed through open shadow roots and same-origin frames.
+const TARGET_JS = `function (x, y) {
+  const pick = (root) => x === undefined ? root.activeElement : root.elementFromPoint(x, y);
+  const owner = /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME)$/;
+  let root = document, e = pick(root);
+  for (;;) {
+    if (!e || (x === undefined && (e === root.body || e === root.documentElement))) return null;
+    if (e.shadowRoot) {
+      const inner = pick(e.shadowRoot);
+      if (inner && inner !== e) { e = inner; continue; }
+    }
+    if (!owner.test(e.nodeName)) return e;
+    let doc = null;
+    try { doc = e.contentDocument; } catch (_) {}
+    if (!doc) return e;
+    if (x !== undefined) {
+      const r = e.getBoundingClientRect();
+      x -= r.left + e.clientLeft;
+      y -= r.top + e.clientTop;
+    }
+    root = doc;
+    e = pick(root);
+  }
+}`;
+
+function findFrame(tree, id) {
+  if (!tree) return null;
+  if (tree.frame.id === id) return tree.frame;
+  for (const c of tree.childFrames || []) {
+    const f = findFrame(c, id);
+    if (f) return f;
+  }
+  return null;
+}
+
+// framesIn lists the ids of the frames whose owner elements are in node's
+// subtree, closed shadow trees included (DOM.describeNode pierces them).
+function framesIn(node, out = []) {
+  if (!node) return out;
+  if (node.frameId && node.nodeName && /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME|PORTAL)$/.test(node.nodeName)) out.push(node.frameId);
+  for (const c of node.children || []) framesIn(c, out);
+  for (const c of node.shadowRoots || []) framesIn(c, out);
+  if (node.contentDocument) framesIn(node.contentDocument, out);
+  return out;
+}
+
+async function inputDenied(tabId, method, params, v) {
+  if (!v || v.own || !v.pin) return '';
+  const mouse = method === 'Input.dispatchMouseEvent';
+  if (mouse && params.type === 'mouseMoved') return '';
+  const send = (meth, p) => chrome.debugger.sendCommand({ tabId }, meth, p);
+  const what = mouse ? 'this point is over' : 'keyboard focus is in';
+  const bound = ' the tab was handed to oko on ' + v.pin + ' and is bound to it, so oko does not click or type into frames of other sites';
+  try {
+    const { frameTree } = await send('Page.getFrameTree', {});
+    const top = frameTree.frame;
+    let w = pinWorlds.get(tabId);
+    let res;
+    for (let i = 0; i < 2; i++) {
+      if (!w || w.loaderId !== top.loaderId) {
+        const { executionContextId } = await send('Page.createIsolatedWorld', { frameId: top.id, worldName: PIN_WORLD });
+        w = { loaderId: top.loaderId, ctx: executionContextId };
+        pinWorlds.set(tabId, w);
+      }
+      const args = mouse ? [{ value: Number(params.x) || 0 }, { value: Number(params.y) || 0 }] : [];
+      try {
+        const g = await send('Runtime.evaluate', { expression: 'document', contextId: w.ctx, objectGroup: PIN_WORLD });
+        res = await send('Runtime.callFunctionOn', { functionDeclaration: TARGET_JS, objectId: g.result.objectId, arguments: args, objectGroup: PIN_WORLD });
+        break;
+      } catch (e) {
+        if (i) throw e;
+        w = null; // the world went away with its document: make a new one
+      }
+    }
+    if (res.exceptionDetails) throw new Error('hit test failed');
+    const oid = res.result && res.result.objectId;
+    let frames = [];
+    if (oid) {
+      const { node } = await send('DOM.describeNode', { objectId: oid, depth: 1, pierce: true });
+      if (node.frameId && /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME|PORTAL)$/.test(node.nodeName)) {
+        frames = [node.frameId];
+      } else {
+        // A closed shadow tree hides where in it the click or focus goes:
+        // every frame in it counts.
+        for (const r of node.shadowRoots || []) {
+          if (r.shadowRootType !== 'closed') continue;
+          const inner = await send('DOM.describeNode', { backendNodeId: r.backendNodeId, depth: -1, pierce: true });
+          framesIn(inner.node, frames);
+        }
+      }
+    }
+    try { await send('Runtime.releaseObjectGroup', { objectGroup: PIN_WORLD }); } catch { /* */ }
+    for (const id of frames) {
+      const f = findFrame(frameTree, id);
+      if (f) {
+        const host = hostOf(f.url || '');
+        if (!host || host === v.pin) continue;
+        return what + ' a frame of ' + host + ';' + bound;
+      }
+      // Not in this page's frame tree: an out-of-process frame, which is
+      // always another site.
+      let host = '';
+      for (const c of children.get(tabId)?.values() || []) if (c.targetId === id) host = hostOf(c.url);
+      return what + ' a frame of ' + (host || 'another site') + ';' + bound;
+    }
+    return '';
+  } catch (e) {
+    return 'oko could not tell which frame ' + (mouse ? 'this point is over' : 'holds keyboard focus') +
+      ' (' + String(e && e.message || e) + '), so it does not send this input to a tab bound to ' + v.pin;
+  }
+}
+
 // navigateDenied explains why a tab may not be sent to url, or returns ''.
 function navigateDenied(v, url) {
   const host = hostOf(url);
@@ -220,6 +342,7 @@ function letGo(tabId, reason) {
   if (!controlled.has(tabId)) return Promise.resolve();
   controlled.delete(tabId);
   children.delete(tabId);
+  pinWorlds.delete(tabId);
   lastRelease.set(tabId, reason);
   return detachTab(tabId);
 }
@@ -614,6 +737,11 @@ async function op(m) {
       if (controlled.get(m.tabId) !== v) throw new Error('tab is not handed to oko (any more)');
       const why = denied(m.tabId, m.sessionId, m.method, m.params || {}, v);
       if (why) throw new Error(why);
+      if (!m.sessionId && INPUT_METHODS.has(m.method)) {
+        const off = await inputDenied(m.tabId, m.method, m.params || {}, v);
+        if (off) throw new Error(off);
+        if (controlled.get(m.tabId) !== v) throw new Error('tab is not handed to oko (any more)');
+      }
       const target = m.sessionId ? { tabId: m.tabId, sessionId: m.sessionId } : { tabId: m.tabId };
       return chrome.debugger.sendCommand(target, m.method, m.params || {});
     }

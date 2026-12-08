@@ -692,3 +692,163 @@ func childSession(t *testing.T, r *rawCDP, targetID string) string {
 	})
 	return sid
 }
+
+// TestExtensionFrameInput: input sent to a handed-over tab's own page goes
+// where Chrome routes it, a click into the frame under the point and keys
+// into the frame holding focus. A frame of another site there is not
+// clicked or typed into; the page itself and frames of its own site are.
+func TestExtensionFrameInput(t *testing.T) {
+	h, c, _, _ := pairedExtension(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	u, err := c.CDPURL(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := dialRawCDP(t, u)
+	st, err := c.Status(ctx)
+	if err != nil || len(st.Tabs) != 1 {
+		t.Fatal(st, err)
+	}
+	res, e := r.call("", "Target.attachToTarget", map[string]interface{}{"targetId": st.Tabs[0].TargetID, "flatten": true})
+	if e != "" {
+		t.Fatal(e)
+	}
+	var att struct {
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(res, &att)
+	sid := att.SessionID
+	eval := func(expr string) string {
+		t.Helper()
+		res, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"expression": expr, "awaitPromise": true, "returnByValue": true})
+		if e != "" {
+			t.Fatal(e)
+		}
+		var v struct {
+			Result struct {
+				Value interface{} `json:"value"`
+			} `json:"result"`
+		}
+		_ = json.Unmarshal(res, &v)
+		return fmt.Sprint(v.Result.Value)
+	}
+	click := func(x, y int) string {
+		t.Helper()
+		var last string
+		for _, ty := range []string{"mousePressed", "mouseReleased"} {
+			_, e := r.call(sid, "Input.dispatchMouseEvent", map[string]interface{}{"type": ty, "x": x, "y": y, "button": "left", "clickCount": 1})
+			if e != "" {
+				last = e
+			}
+		}
+		return last
+	}
+	key := func(k string, code int) string {
+		t.Helper()
+		var last string
+		for _, ty := range []string{"keyDown", "keyUp"} {
+			_, e := r.call(sid, "Input.dispatchKeyEvent", map[string]interface{}{"type": ty, "key": k, "code": k, "windowsVirtualKeyCode": code})
+			if e != "" {
+				last = e
+			}
+		}
+		return last
+	}
+	text := func(s string) string {
+		t.Helper()
+		_, e := r.call(sid, "Input.insertText", map[string]interface{}{"text": s})
+		return e
+	}
+	// frame puts a full-size iframe of src over the page, inside a shadow
+	// root of the given mode ("" for none), and waits for it to load.
+	frame := func(src, shadow string) {
+		t.Helper()
+		eval(`new Promise((ok) => {
+			document.querySelectorAll('.okoprobe').forEach((n) => n.remove());
+			const f = document.createElement('iframe');
+			f.src = ` + strconv.Quote(src) + `;
+			f.style.cssText = 'width:500px;height:400px;border:0;background:#fff';
+			f.onload = () => setTimeout(() => ok(1), 300);
+			const box = document.createElement('div');
+			box.className = 'okoprobe';
+			box.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647';
+			const shadow = ` + strconv.Quote(shadow) + `;
+			(shadow ? box.attachShadow({mode: shadow}) : box).appendChild(f);
+			document.body.appendChild(box);
+		})`)
+	}
+	// What the frame holds, read from Chrome directly, not through oko.
+	frameText := func() string {
+		t.Helper()
+		tg, err := (proto.TargetGetTargets{}).Call(h.b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ti := range tg.TargetInfos {
+			if ti.Type == "iframe" && strings.Contains(ti.URL, "frame-child") {
+				a, err := (proto.TargetAttachToTarget{TargetID: ti.TargetID, Flatten: true}).Call(h.b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ev, err := (proto.RuntimeEvaluate{Expression: `document.getElementById('card').value + ' | ' + document.getElementById('st').textContent`, ReturnByValue: true}).Call(h.b.PageFromSession(a.SessionID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return ev.Result.Value.String()
+			}
+		}
+		t.Fatal("no iframe target for frame-child")
+		return ""
+	}
+
+	// The reviewer's probe: click into a frame of another site, Tab to its
+	// field, type, Tab, Enter. Every step that would reach the frame is refused.
+	frame(alt+"/frame-child.html", "")
+	if e := click(250, 380); !strings.Contains(e, "over a frame of") || !strings.Contains(e, "bound to it") {
+		t.Fatalf("click into a frame of another site: %q", e)
+	}
+	// Focus moved into the frame by script: keys and text are refused.
+	eval(`document.querySelector('.okoprobe iframe').focus(), 1`)
+	if e := key("Tab", 9); !strings.Contains(e, "keyboard focus is in a frame of") {
+		t.Fatalf("key into a frame of another site: %q", e)
+	}
+	if e := text("4242"); !strings.Contains(e, "bound to it") {
+		t.Fatalf("text into a frame of another site: %q", e)
+	}
+	if e := key("Enter", 13); !strings.Contains(e, "bound to it") {
+		t.Fatalf("Enter into a frame of another site: %q", e)
+	}
+	if got := frameText(); strings.Contains(got, "4242") || strings.Contains(got, "| paid") {
+		t.Fatalf("the frame of another site was typed into: %s", got)
+	}
+	// The same frame inside a closed shadow root is found too.
+	frame(alt+"/frame-child.html", "closed")
+	if e := click(250, 380); !strings.Contains(e, "bound to it") {
+		t.Fatalf("click into a frame of another site in a closed shadow root: %q", e)
+	}
+
+	// The page itself and a frame of its own site are driven as before.
+	eval(`document.querySelectorAll('.okoprobe').forEach((n) => n.remove()), 1`)
+	eval(`document.getElementById('email').scrollIntoView({block: 'center'}), 1`)
+	box := eval(`(() => { const r = document.getElementById('email').getBoundingClientRect(); return Math.round(r.left + 5) + ',' + Math.round(r.top + r.height / 2) })()`)
+	var bx, by int
+	_, _ = fmt.Sscanf(box, "%d,%d", &bx, &by)
+	if e := click(bx, by); e != "" {
+		t.Fatalf("click on the page: %s", e)
+	}
+	if e := text("me@x.io"); e != "" {
+		t.Fatalf("text on the page: %s", e)
+	}
+	if got := eval(`document.getElementById('email').value`); got != "me@x.io" {
+		t.Fatalf("page field holds %q", got)
+	}
+	frame(base+"/frame-child.html", "")
+	eval(`document.querySelector('.okoprobe iframe').contentDocument.getElementById('card').focus(), 1`)
+	if e := text("1111"); e != "" {
+		t.Fatalf("text into a frame of the tab's own site: %s", e)
+	}
+	if got := eval(`document.querySelector('.okoprobe iframe').contentDocument.getElementById('card').value`); got != "1111" {
+		t.Fatalf("own-site frame field holds %q", got)
+	}
+}
