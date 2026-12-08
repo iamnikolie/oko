@@ -10,14 +10,20 @@ import (
 )
 
 // secretDirs are the entries of the home directory upload never reads from,
-// even inside an allowed root. An entry ending in "*" is a prefix.
-var secretDirs = []string{".ssh", ".aws", ".gnupg", ".oko", ".claude*", ".codex", ".config", ".netrc", ".docker"}
+// even inside an allowed root. An entry ending in "*" is a prefix, one
+// starting with "*" a suffix.
+var secretDirs = []string{".ssh", ".aws", ".azure", ".gnupg", ".oko", ".claude*", ".codex", ".config", ".netrc",
+	".docker", ".kube", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".password-store",
+	"Library", "*_history"}
 
 // uploadRoots is where upload may read from: the current directory and every
-// directory in $OKO_UPLOAD_ROOTS (a path list, like $PATH).
-func uploadRoots() []string {
+// directory in $OKO_UPLOAD_ROOTS (a path list, like $PATH). The current
+// directory counts only when it is below the home directory, not the home
+// directory itself, / or another directory above it: started there, a
+// command would otherwise reach every file the user has.
+func uploadRoots(home string) []string {
 	var roots []string
-	if cwd, err := os.Getwd(); err == nil {
+	if cwd, err := os.Getwd(); err == nil && !broadRoot(cwd, home) {
 		roots = append(roots, cwd)
 	}
 	for _, r := range filepath.SplitList(os.Getenv("OKO_UPLOAD_ROOTS")) {
@@ -26,6 +32,23 @@ func uploadRoots() []string {
 		}
 	}
 	return roots
+}
+
+// broadRoot reports whether dir is home, / or a directory above home.
+func broadRoot(dir, home string) bool {
+	if d, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = d
+	}
+	if filepath.Dir(dir) == dir {
+		return true
+	}
+	if home == "" {
+		return false
+	}
+	if h, err := filepath.EvalSymlinks(home); err == nil {
+		home = h
+	}
+	return within(dir, home)
 }
 
 // within reports whether path is dir or below it. Both must be resolved.
@@ -43,7 +66,8 @@ func secretUnder(home, path string) string {
 	rel, _ := filepath.Rel(home, path)
 	first := strings.Split(rel, string(filepath.Separator))[0]
 	for _, s := range secretDirs {
-		if first == s || (strings.HasSuffix(s, "*") && strings.HasPrefix(first, strings.TrimSuffix(s, "*"))) {
+		if first == s || (strings.HasSuffix(s, "*") && strings.HasPrefix(first, strings.TrimSuffix(s, "*"))) ||
+			(strings.HasPrefix(s, "*") && strings.HasSuffix(first, strings.TrimPrefix(s, "*"))) {
 			return "~/" + first
 		}
 	}
@@ -80,5 +104,6 @@ func checkUpload(file string, roots []string, home string) (string, error) {
 			return real, nil
 		}
 	}
-	return "", fmt.Errorf("upload: %s is outside the current directory; allow its directory with $OKO_UPLOAD_ROOTS (a path list)", file)
+	return "", fmt.Errorf("upload: %s is outside the current directory (which counts only below your home directory); "+
+		"allow its directory with $OKO_UPLOAD_ROOTS (a path list)", file)
 }

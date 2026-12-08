@@ -68,9 +68,10 @@ pointer cursor or tabindex (framework buttons).
 | `oko wait <t>` / `--text "Saved"` / `--url /dashboard` / `--gone <t>` | poll until true (bounded by `--timeout`) |
 
 `upload` reads only files under the current directory or a directory in
-`$OKO_UPLOAD_ROOTS` (path list, like `$PATH`), symlinks resolved; `~/.ssh`,
-`~/.aws`, `~/.gnupg`, `~/.oko`, `~/.claude*`, `~/.codex`, `~/.config`,
-`~/.netrc`, `~/.docker` are always refused. Upload only what the user asked for.
+`$OKO_UPLOAD_ROOTS` (path list, like `$PATH`), symlinks resolved; the current
+directory counts only below home (not in `~`, `/` or above). Credential places
+in home (`~/.ssh`, `~/.aws`, `~/.config`, `~/.kube`, `~/.npmrc`, `~/Library`,
+shell histories and more) are always refused. Upload only what the user asked for.
 
 After each action oko waits for the DOM to settle and reports what happened —
 usually you do not need another `snap`:

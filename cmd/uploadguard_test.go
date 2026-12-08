@@ -60,7 +60,9 @@ func TestCheckUploadSecretDirs(t *testing.T) {
 	home := t.TempDir()
 	roots := []string{home, oko}
 	for _, p := range []string{".ssh/id_ed25519", ".aws/credentials", ".gnupg/k", ".oko/extension/client.secret",
-		".claude/x", ".claude-personal/x", ".codex/auth.json", ".config/gh/hosts.yml", ".netrc", ".docker/config.json"} {
+		".claude/x", ".claude-personal/x", ".codex/auth.json", ".config/gh/hosts.yml", ".netrc", ".docker/config.json",
+		".kube/config", ".git-credentials", ".npmrc", ".pypirc", ".password-store/a.gpg", ".azure/x", ".pgpass", ".my.cnf",
+		"Library/Cookies/Cookies.binarycookies", ".zsh_history", ".bash_history", ".python_history"} {
 		f := write(t, filepath.Join(home, p))
 		if _, err := checkUpload(f, roots, home); err == nil {
 			t.Errorf("%s was accepted", p)
@@ -70,7 +72,7 @@ func TestCheckUploadSecretDirs(t *testing.T) {
 		t.Error("a file under oko's own home was accepted")
 	}
 	// Look-alikes and ordinary files in the same root are fine.
-	for _, p := range []string{"docs/a.txt", ".sshx/a", "claude/a", ".configs/a"} {
+	for _, p := range []string{"docs/a.txt", ".sshx/a", "claude/a", ".configs/a", "history/a", "Libraryx/a"} {
 		if _, err := checkUpload(write(t, filepath.Join(home, p)), roots, home); err != nil {
 			t.Errorf("%s refused: %v", p, err)
 		}
@@ -80,9 +82,32 @@ func TestCheckUploadSecretDirs(t *testing.T) {
 func TestUploadRootsFromEnv(t *testing.T) {
 	a, b := t.TempDir(), t.TempDir()
 	t.Setenv("OKO_UPLOAD_ROOTS", a+string(os.PathListSeparator)+b)
-	roots := uploadRoots()
+	roots := uploadRoots("")
 	cwd, _ := os.Getwd()
 	if len(roots) != 3 || roots[0] != cwd || roots[1] != a || roots[2] != b {
 		t.Fatalf("roots = %v", roots)
+	}
+}
+
+// The current directory is a root only below the home directory: run from
+// home, / or above home, upload would reach every file the user has.
+func TestUploadRootsBroadCwd(t *testing.T) {
+	t.Setenv("OKO_UPLOAD_ROOTS", "")
+	top := t.TempDir()
+	home := filepath.Join(top, "users", "me")
+	work := filepath.Join(home, "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]bool{home: false, filepath.Dir(home): false, top: false, "/": false, work: true} {
+		t.Chdir(dir)
+		if got := len(uploadRoots(home)) == 1; got != want {
+			t.Errorf("cwd %s: a root = %v, want %v", dir, got, want)
+		}
+	}
+	t.Chdir(home)
+	f := write(t, filepath.Join(home, "notes.txt"))
+	if _, err := checkUpload(f, uploadRoots(home), home); err == nil || !strings.Contains(err.Error(), "OKO_UPLOAD_ROOTS") {
+		t.Fatalf("a file in home with cwd = home: %v", err)
 	}
 }

@@ -635,7 +635,7 @@ var uploadCmd = &cobra.Command{
 		var files []string
 		home, _ := os.UserHomeDir()
 		for _, f := range args[1:] {
-			real, err := checkUpload(f, uploadRoots(), home)
+			real, err := checkUpload(f, uploadRoots(home), home)
 			if err != nil {
 				return err
 			}

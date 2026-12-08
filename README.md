@@ -210,9 +210,12 @@ profile, `oko watch on` back on.
   profile (your own Chrome) unless `--dialog accept` / `$OKO_DIALOG` says so.
 
 `oko upload` reads only files under the current directory or a directory in
-`$OKO_UPLOAD_ROOTS` (a path list), after resolving symlinks, and never from
-`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.oko`, `~/.claude*`, `~/.codex`, `~/.config`,
-`~/.netrc` or `~/.docker`.
+`$OKO_UPLOAD_ROOTS` (a path list), after resolving symlinks; the current
+directory counts only below your home directory (not in `~`, `/` or above).
+It never reads from `~/.ssh`, `~/.aws`, `~/.azure`, `~/.gnupg`, `~/.oko`,
+`~/.claude*`, `~/.codex`, `~/.config`, `~/.netrc`, `~/.docker`, `~/.kube`,
+`~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.pgpass`, `~/.my.cnf`,
+`~/.password-store`, `~/Library` or `~/*_history`.
 
 Security: anything local can drive a Chrome with an open debugging port. Keep
 banking and primary accounts out of oko profiles.
