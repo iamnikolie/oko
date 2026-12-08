@@ -290,7 +290,7 @@ var perfHeapCmd = &cobra.Command{
 				out = filepath.Join(d, time.Now().Format("20060102-150405")+".heapsnapshot")
 			}
 			out, _ = filepath.Abs(out)
-			f, err := os.Create(out)
+			f, err := createPrivate(out)
 			if err != nil {
 				return err
 			}

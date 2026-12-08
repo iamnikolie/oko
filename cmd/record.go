@@ -159,7 +159,7 @@ func recordStart(s *session) error {
 	}
 	c := exec.Command(self, "_record", "--profile", s.prof.Name, tab, dir, strconv.Itoa(recWidth))
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	logf, _ := os.Create(filepath.Join(dir, "recorder.log"))
+	logf, _ := createPrivate(filepath.Join(dir, "recorder.log"))
 	c.Stdout, c.Stderr = logf, logf
 	if err := c.Start(); err != nil {
 		return err
@@ -519,7 +519,7 @@ func encodeGoGIF(fr []frame, durs []time.Duration, out string) error {
 		g.Image = append(g.Image, pal)
 		g.Delay = append(g.Delay, int(durs[i]/(10*time.Millisecond)))
 	}
-	fo, err := os.Create(out)
+	fo, err := createPrivate(out)
 	if err != nil {
 		return err
 	}
