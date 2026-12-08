@@ -39,7 +39,8 @@ func ParseProxy(s string) (*url.URL, error) {
 	}
 	u, err := url.Parse(s)
 	if err != nil {
-		return nil, fmt.Errorf("bad proxy URL: %w", err)
+		// url.Parse quotes the whole URL, password included, in its error.
+		return nil, errors.New("bad proxy URL: cannot parse (check escaping of the password)")
 	}
 	switch u.Scheme {
 	case "http", "https", "socks5", "socks5h":
