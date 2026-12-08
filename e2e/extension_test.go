@@ -348,7 +348,10 @@ func TestExtensionProfile(t *testing.T) {
 	oko(t, "-p", "mine", "press", "Enter")
 	must(t, oko(t, "-p", "mine", "eval", "document.getElementById('notes').textContent"), "typed")
 	oko(t, "-p", "mine", "scroll")
-	must(t, oko(t, "-p", "mine", "click", "text=Confirm me"), "accepted")
+	// The user's own Chrome: a page's confirm() is declined unless asked for.
+	// The user's own Chrome: a page's confirm() is declined unless asked for.
+	must(t, oko(t, "-p", "mine", "click", "text=Confirm me"), "dismissed")
+	must(t, oko(t, "-p", "mine", "--dialog", "accept", "click", "text=declined"), "accepted")
 	shot := strings.TrimSpace(oko(t, "-p", "mine", "shot"))
 	if fi, err := os.Stat(strings.Fields(shot)[0]); err != nil || fi.Size() < 1000 {
 		t.Fatalf("shot: %v %s", err, shot)

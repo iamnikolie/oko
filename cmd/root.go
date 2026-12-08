@@ -71,6 +71,20 @@ func envOr(k, def string) string {
 	return def
 }
 
+// dialogAnswer is the dialog policy for a profile: what the caller asked for
+// (--dialog, $OKO_DIALOG), else accept in oko's own browser and dismiss on an
+// extension profile, which is the user's own Chrome: a page's "delete?" is not
+// confirmed behind their back.
+func dialogAnswer(asked string, extension bool) string {
+	if asked != "" {
+		return asked
+	}
+	if extension {
+		return "dismiss"
+	}
+	return "accept"
+}
+
 // sessionKey names the caller: its current tab and the tabs it owns are
 // kept apart from other callers on the same profile.
 func sessionKey() string {
@@ -101,7 +115,7 @@ func init() {
 	pf.StringVar(&sessionFlag, "session", os.Getenv("OKO_SESSION"), "caller identity owning a current tab; default $CURSOR_CONVERSATION_ID, $CLAUDE_CODE_SESSION_ID or $CODEX_THREAD_ID, else shared 'default' [$OKO_SESSION]")
 	pf.BoolVar(&jsonOutput, "json", false, "JSON output")
 	pf.DurationVar(&timeout, "timeout", 20*time.Second, "overall command timeout")
-	pf.StringVar(&dialogPolicy, "dialog", envOr("OKO_DIALOG", "accept"), "answer confirm/prompt/beforeunload dialogs: accept or dismiss [$OKO_DIALOG]")
+	pf.StringVar(&dialogPolicy, "dialog", os.Getenv("OKO_DIALOG"), "answer confirm/prompt/beforeunload dialogs: accept or dismiss; default accept, dismiss on an extension profile [$OKO_DIALOG]")
 	pf.StringVar(&dialogText, "prompt-text", "", "text to answer prompt() dialogs with")
 	pf.BoolVar(&forceFlag, "force", false, "take a tab another session owns (open, close, revive), or act on a page whose origin changed since your last command")
 	pf.BoolVar(&humanFlag, "human", os.Getenv("OKO_HUMAN") == "1", "human-like input: curved mouse moves, wheel scrolling, typing rhythm [$OKO_HUMAN=1]; 'oko up --human' makes it the profile default")

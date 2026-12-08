@@ -198,7 +198,8 @@ profile, `oko watch on` back on.
 - Commands hold a shared lock on the profile while they run; the idle
   closer closes the browser only when it can take that lock alone.
 - JS dialogs are answered during every command (they would otherwise freeze
-  the tab) and reported.
+  the tab) and reported: accepted by default, dismissed on an extension
+  profile (your own Chrome) unless `--dialog accept` / `$OKO_DIALOG` says so.
 
 `oko upload` reads only files under the current directory or a directory in
 `$OKO_UPLOAD_ROOTS` (a path list), after resolving symlinks, and never from

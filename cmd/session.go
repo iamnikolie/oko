@@ -278,7 +278,7 @@ func (s *session) watchDialogs(p *rod.Page) {
 			if !msg.Load(&e) {
 				continue
 			}
-			accept := dialogPolicy == "accept" || e.Type == proto.PageDialogTypeAlert
+			accept := dialogAnswer(dialogPolicy, s.prof.State.Extension) == "accept" || e.Type == proto.PageDialogTypeAlert
 			_ = proto.PageHandleJavaScriptDialog{Accept: accept, PromptText: dialogText}.Call(p)
 			verb := "accepted"
 			if !accept {

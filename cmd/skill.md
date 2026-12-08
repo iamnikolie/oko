@@ -91,7 +91,8 @@ changes:
 
 **Dialogs** (alert/confirm/prompt/beforeunload) are answered automatically
 during any command and printed (`dialog confirm "Delete?" → accepted`).
-`--dialog dismiss` to decline, `--prompt-text "…"` for prompts. A dialog that a
+`--dialog dismiss` to decline (the default on an extension profile, the user's own
+Chrome; `--dialog accept` or `$OKO_DIALOG` to accept there), `--prompt-text "…"` for prompts. A dialog that a
 page opens later, between commands, freezes the tab; oko then says so —
 `oko close <id>` or answer it in the window.
 
