@@ -35,16 +35,25 @@ Some things are known and by design rather than vulnerabilities:
   Authorization headers are removed from the network events oko receives, and
   no cookie, storage or browser-level CDP method reaches the tab. Frames of
   other sites inside the tab (ones the page embeds or a command injects) are
-  not driven: commands on their own sessions are refused, and the extension
-  hit-tests every click (Chrome's own hit test) and checks which frame holds
-  keyboard focus (from a world oko commands cannot reach) before it sends
-  input to the page, refusing input that would land in such a frame.
-  What stays reachable: screenshots show those frames' pixels; script on the
-  page's own session reaches a frame of another host on the same site
-  (`b.example.com` in a tab bound to `a.example.com`, same renderer process),
-  though input into it is refused; and a page script that moves a frame or
-  focus in the moment between the check and the event could still steer one
-  click or key. "Let oko open its own tabs" lets oko open any site in that Chrome
+  not driven: commands on their own sessions are refused. Such a tab takes no
+  raw `Input.*` from oko at all (a raw event names only a point, and Chrome
+  sends it into whatever frame is there). oko's `click`, `hover`, `type`,
+  `fill` and `press` name an element instead; the extension finds it in the
+  tab's top document from an isolated world of its own, refuses one inside
+  any frame (of the same site too), and sends the input itself: a click only
+  at a point where both that world and Chrome's own hit test (in document
+  coordinates, the scroll read from Chrome) find the element and no frame,
+  keys and text only while the element (or, for `press` and `type` without
+  `--into`, the page and no frame) holds focus. No oko command can reach that
+  world: its name, context ids, unique ids, object ids and object group are
+  refused, and its events are not relayed. Open limits: screenshots show
+  those frames' pixels; script on the page's own session reaches a frame of
+  another host on the same site (`b.example.com` in a tab bound to
+  `a.example.com`, same renderer process), though no input goes into it; a
+  page script that moves a frame or focus in the moment between the check
+  and the event could still steer one click or key; a pinch-zoomed page is
+  not clicked, and emulation that scales or shifts the view is refused; an
+  editor inside an iframe of the tab's own site cannot be typed into. "Let oko open its own tabs" lets oko open any site in that Chrome
   profile.
 - **Page content is third-party input.** `read`, `snap`, `console` and `net`
   print what websites put there, unsanitized. An agent reading it should treat

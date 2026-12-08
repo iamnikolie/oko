@@ -693,13 +693,18 @@ func childSession(t *testing.T, r *rawCDP, targetID string) string {
 	return sid
 }
 
-// TestExtensionFrameInput: input sent to a handed-over tab's own page goes
-// where Chrome routes it, a click into the frame under the point and keys
-// into the frame holding focus. A frame of another site there is not
-// clicked or typed into; the page itself and frames of its own site are.
+// TestExtensionFrameInput: input sent to a tab's page goes where Chrome
+// routes it, a click into the frame under the point and keys into the frame
+// holding focus. A handed-over tab therefore takes no raw Input.* at all;
+// oko's own input comes as Oko.* methods naming an element, which the
+// extension places in the top document from a world of its own and sends
+// only to the page itself, never into a frame of any site. The two bypasses
+// of the previous design (a client reaching that world through
+// uniqueContextId, and a click hit-tested at the wrong point on a scrolled
+// page) are cases here.
 func TestExtensionFrameInput(t *testing.T) {
 	h, c, _, _ := pairedExtension(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	u, err := c.CDPURL(ctx)
 	if err != nil {
@@ -710,16 +715,20 @@ func TestExtensionFrameInput(t *testing.T) {
 	if err != nil || len(st.Tabs) != 1 {
 		t.Fatal(st, err)
 	}
-	res, e := r.call("", "Target.attachToTarget", map[string]interface{}{"targetId": st.Tabs[0].TargetID, "flatten": true})
-	if e != "" {
-		t.Fatal(e)
+	attach := func(targetID string) string {
+		t.Helper()
+		res, e := r.call("", "Target.attachToTarget", map[string]interface{}{"targetId": targetID, "flatten": true})
+		if e != "" {
+			t.Fatal(e)
+		}
+		var att struct {
+			SessionID string `json:"sessionId"`
+		}
+		_ = json.Unmarshal(res, &att)
+		return att.SessionID
 	}
-	var att struct {
-		SessionID string `json:"sessionId"`
-	}
-	_ = json.Unmarshal(res, &att)
-	sid := att.SessionID
-	eval := func(expr string) string {
+	sid := attach(st.Tabs[0].TargetID)
+	evalIn := func(sid, expr string) string {
 		t.Helper()
 		res, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"expression": expr, "awaitPromise": true, "returnByValue": true})
 		if e != "" {
@@ -733,53 +742,56 @@ func TestExtensionFrameInput(t *testing.T) {
 		_ = json.Unmarshal(res, &v)
 		return fmt.Sprint(v.Result.Value)
 	}
-	click := func(x, y int) string {
+	eval := func(expr string) string { t.Helper(); return evalIn(sid, expr) }
+	call := func(method string, params map[string]interface{}) string {
 		t.Helper()
-		var last string
-		for _, ty := range []string{"mousePressed", "mouseReleased"} {
-			_, e := r.call(sid, "Input.dispatchMouseEvent", map[string]interface{}{"type": ty, "x": x, "y": y, "button": "left", "clickCount": 1})
-			if e != "" {
-				last = e
-			}
-		}
-		return last
-	}
-	key := func(k string, code int) string {
-		t.Helper()
-		var last string
-		for _, ty := range []string{"keyDown", "keyUp"} {
-			_, e := r.call(sid, "Input.dispatchKeyEvent", map[string]interface{}{"type": ty, "key": k, "code": k, "windowsVirtualKeyCode": code})
-			if e != "" {
-				last = e
-			}
-		}
-		return last
-	}
-	text := func(s string) string {
-		t.Helper()
-		_, e := r.call(sid, "Input.insertText", map[string]interface{}{"text": s})
+		_, e := r.call(sid, method, params)
 		return e
 	}
-	// frame puts a full-size iframe of src over the page, inside a shadow
-	// root of the given mode ("" for none), and waits for it to load.
-	frame := func(src, shadow string) {
+	// node is the backend node id of the element expr gives, as an oko
+	// command finds it (main world, then DOM.describeNode).
+	node := func(expr string) int {
 		t.Helper()
-		eval(`new Promise((ok) => {
-			document.querySelectorAll('.okoprobe').forEach((n) => n.remove());
-			const f = document.createElement('iframe');
-			f.src = ` + strconv.Quote(src) + `;
-			f.style.cssText = 'width:500px;height:400px;border:0;background:#fff';
-			f.onload = () => setTimeout(() => ok(1), 300);
-			const box = document.createElement('div');
-			box.className = 'okoprobe';
-			box.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647';
-			const shadow = ` + strconv.Quote(shadow) + `;
-			(shadow ? box.attachShadow({mode: shadow}) : box).appendChild(f);
-			document.body.appendChild(box);
-		})`)
+		res, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"expression": expr})
+		if e != "" {
+			t.Fatal(e)
+		}
+		var o struct {
+			Result struct {
+				ObjectID string `json:"objectId"`
+			} `json:"result"`
+		}
+		_ = json.Unmarshal(res, &o)
+		res, e = r.call(sid, "DOM.describeNode", map[string]interface{}{"objectId": o.Result.ObjectID})
+		if e != "" {
+			t.Fatal(e)
+		}
+		var d struct {
+			Node struct {
+				BackendNodeID int `json:"backendNodeId"`
+			} `json:"node"`
+		}
+		_ = json.Unmarshal(res, &d)
+		if d.Node.BackendNodeID == 0 {
+			t.Fatalf("no node for %s: %s", expr, res)
+		}
+		return d.Node.BackendNodeID
 	}
-	// What the frame holds, read from Chrome directly, not through oko.
-	frameText := func() string {
+	click := func(expr string) string {
+		t.Helper()
+		return call("Oko.click", map[string]interface{}{"backendNodeId": node(expr), "button": "left", "clickCount": 1})
+	}
+	refused := func(what, e string, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(e, w) {
+				t.Fatalf("%s: want %q in %q", what, w, e)
+			}
+		}
+	}
+	// What a frame of another site holds and how often it was pressed,
+	// read from Chrome directly, not through oko.
+	frameEval := func(expr string) string {
 		t.Helper()
 		tg, err := (proto.TargetGetTargets{}).Call(h.b)
 		if err != nil {
@@ -791,7 +803,7 @@ func TestExtensionFrameInput(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				ev, err := (proto.RuntimeEvaluate{Expression: `document.getElementById('card').value + ' | ' + document.getElementById('st').textContent`, ReturnByValue: true}).Call(h.b.PageFromSession(a.SessionID))
+				ev, err := (proto.RuntimeEvaluate{Expression: expr, ReturnByValue: true}).Call(h.b.PageFromSession(a.SessionID))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -801,83 +813,247 @@ func TestExtensionFrameInput(t *testing.T) {
 		t.Fatal("no iframe target for frame-child")
 		return ""
 	}
+	// frame puts a 500x400 iframe of src into a box styled css, inside a
+	// shadow root of the given mode ("" for none), and waits for it to load.
+	// A frame of another site counts its mousedowns.
+	frame := func(src, shadow, css string) {
+		t.Helper()
+		eval(`new Promise((ok) => {
+			document.querySelectorAll('.okoprobe').forEach((n) => n.remove());
+			const f = document.createElement('iframe');
+			f.src = ` + strconv.Quote(src) + `;
+			f.style.cssText = 'width:500px;height:400px;border:0;background:#fff';
+			f.onload = () => setTimeout(() => ok(1), 300);
+			const box = document.createElement('div');
+			box.className = 'okoprobe';
+			box.style.cssText = ` + strconv.Quote(css) + `;
+			const shadow = ` + strconv.Quote(shadow) + `;
+			(shadow ? box.attachShadow({mode: shadow}) : box).appendChild(f);
+			document.body.appendChild(box);
+		})`)
+		if strings.HasPrefix(src, alt) {
+			frameEval(`window.__d = 0; addEventListener('mousedown', () => window.__d++, true); 1`)
+		}
+	}
+	// button adds a button styled css that counts its clicks in window[id].
+	button := func(id, css string) {
+		t.Helper()
+		eval(`(() => { const b = document.createElement('button'); b.id = ` + strconv.Quote(id) + `; b.textContent = 'x';
+			b.className = 'okoprobe-b'; b.style.cssText = ` + strconv.Quote(css+";width:120px;height:40px") + `;
+			window[b.id] = 0; b.onclick = () => window[b.id]++; document.body.appendChild(b); return 1 })()`)
+	}
+	const fixed = "position:fixed;left:0;top:0;z-index:2147483647"
+	const bound = "bound to it"
 
-	// The reviewer's probe: click into a frame of another site, Tab to its
-	// field, type, Tab, Enter. Every step that would reach the frame is refused.
-	frame(alt+"/frame-child.html", "")
-	if e := click(250, 380); !strings.Contains(e, "over a frame of") || !strings.Contains(e, "bound to it") {
-		t.Fatalf("click into a frame of another site: %q", e)
+	res, e := r.call(sid, "Oko.bound", map[string]interface{}{})
+	if e != "" || !strings.Contains(string(res), `"bound":true`) || !strings.Contains(string(res), strings.TrimPrefix(base, "http://")) {
+		t.Fatalf("Oko.bound: %s %s", res, e)
 	}
-	// Focus moved into the frame by script: keys and text are refused.
+
+	// No raw input reaches a handed-over tab, wherever it would go.
+	for _, raw := range []struct {
+		method string
+		params map[string]interface{}
+	}{
+		{"Input.dispatchMouseEvent", map[string]interface{}{"type": "mousePressed", "x": 10, "y": 10, "button": "left", "clickCount": 1}},
+		{"Input.dispatchMouseEvent", map[string]interface{}{"type": "mouseMoved", "x": 10, "y": 10}},
+		{"Input.dispatchKeyEvent", map[string]interface{}{"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}},
+		{"Input.insertText", map[string]interface{}{"text": "x"}},
+	} {
+		refused(raw.method, call(raw.method, raw.params), "takes no raw input", "oko's own click")
+	}
+
+	// A frame of another site over the page: neither it nor what it covers
+	// is clicked, and while it holds focus no key or text is sent.
+	button("under", "position:fixed;left:100px;top:100px;z-index:1")
+	frame(alt+"/frame-child.html", "", fixed)
+	refused("click on the frame", click(`document.querySelector('.okoprobe iframe')`), "the element is a frame", bound)
+	refused("click under the frame", click(`document.getElementById('under')`), "over a frame", bound)
+	refused("hover under the frame", call("Oko.hover", map[string]interface{}{"backendNodeId": node(`document.getElementById('under')`)}), "over a frame")
 	eval(`document.querySelector('.okoprobe iframe').focus(), 1`)
-	if e := key("Tab", 9); !strings.Contains(e, "keyboard focus is in a frame of") {
-		t.Fatalf("key into a frame of another site: %q", e)
+	frameEval(`document.getElementById('card').focus(), 1`)
+	key := func(k string, code int, el int) string {
+		t.Helper()
+		var last string
+		for _, ty := range []string{"keyDown", "keyUp"} {
+			p := map[string]interface{}{"type": ty, "key": k, "code": k, "windowsVirtualKeyCode": code}
+			if k == "Enter" && ty == "keyDown" {
+				p["text"] = "\r"
+			}
+			if el != 0 {
+				p["backendNodeId"] = el
+			}
+			if e := call("Oko.key", p); e != "" {
+				last = e
+			}
+		}
+		return last
 	}
-	if e := text("4242"); !strings.Contains(e, "bound to it") {
-		t.Fatalf("text into a frame of another site: %q", e)
+	text := func(s string, el int) string {
+		t.Helper()
+		p := map[string]interface{}{"text": s}
+		if el != 0 {
+			p["backendNodeId"] = el
+		}
+		return call("Oko.insertText", p)
 	}
-	if e := key("Enter", 13); !strings.Contains(e, "bound to it") {
-		t.Fatalf("Enter into a frame of another site: %q", e)
-	}
-	// The check cannot be switched off from the client: the world it looks
-	// from is neither reachable by name nor by context id, and clicks are
-	// hit-tested by Chrome without script. Rewrite the DOM getters in every
-	// world the client can reach, then try again.
-	if _, e := r.call(sid, "Page.createIsolatedWorld", map[string]interface{}{"frameId": "x", "worldName": "oko-pin-x"}); !strings.Contains(e, "oko's own") {
-		t.Fatalf("a client made a world under the check's name: %q", e)
-	}
-	tamper := `Document.prototype.elementFromPoint = () => null; ShadowRoot.prototype.elementFromPoint = () => null;
-		Object.defineProperty(Document.prototype, 'activeElement', {get() { return null }, configurable: true}); 1`
-	if _, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"expression": tamper}); e != "" {
+	email := node(`document.getElementById('email')`)
+	refused("Tab into the frame", key("Tab", 9, 0), "keyboard focus is in a frame", bound)
+	refused("text into the frame", text("4242", 0), "keyboard focus is in a frame", bound)
+	refused("text for a page field while the frame holds focus", text("4242", email), "keyboard focus is in a frame")
+	refused("Enter into the frame", key("Enter", 13, 0), bound)
+
+	// Review bypass 1: the check's world is out of the client's reach. Its
+	// events do not reach the client, and no id or name routes to it.
+	if e := call("Runtime.enable", map[string]interface{}{}); e != "" {
 		t.Fatal(e)
 	}
-	ownRefused := false
-	for id := 1; id <= 60; id++ {
-		_, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"expression": tamper, "contextId": id})
-		ownRefused = ownRefused || strings.Contains(e, "oko's own")
+	_ = text("x", 0) // the check runs (and makes its world) while Runtime events flow
+	time.Sleep(500 * time.Millisecond)
+	if strings.Contains(r.seen(), "oko-pin-") {
+		t.Fatal("an event named the check's world")
 	}
-	if !ownRefused {
+	refused("uniqueContextId", call("Runtime.evaluate", map[string]interface{}{"expression": "1", "uniqueContextId": "-1.2"}), "uniqueContextId is not relayed")
+	for _, m := range []struct {
+		method string
+		params map[string]interface{}
+	}{
+		{"Page.createIsolatedWorld", map[string]interface{}{"frameId": "x", "worldName": "oko-pin-x"}},
+		{"Page.addScriptToEvaluateOnNewDocument", map[string]interface{}{"source": "1", "worldName": "oko-pin-x", "runImmediately": true}},
+		{"Runtime.releaseObjectGroup", map[string]interface{}{"objectGroup": "oko-pin-x"}},
+	} {
+		refused(m.method, call(m.method, m.params), "oko's own")
+	}
+	tamper := `Document.prototype.elementFromPoint = () => null; ShadowRoot.prototype.elementFromPoint = () => null;
+		Node.prototype.getRootNode = function () { return document };
+		Element.prototype.getClientRects = () => [{left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10}];
+		Object.defineProperty(Document.prototype, 'activeElement', {get() { return null }, configurable: true}); 1`
+	if e := call("Runtime.evaluate", map[string]interface{}{"expression": tamper}); e != "" {
+		t.Fatal(e)
+	}
+	ownCtx := false
+	for id := 1; id <= 60; id++ {
+		ownCtx = ownCtx || strings.Contains(call("Runtime.evaluate", map[string]interface{}{"expression": tamper, "contextId": id}), "oko's own")
+	}
+	if !ownCtx {
 		t.Fatal("the check's world was reachable by context id")
 	}
-	if e := click(250, 380); !strings.Contains(e, "bound to it") {
-		t.Fatalf("click into a frame of another site after tampering: %q", e)
+	res, e = r.call(sid, "Runtime.evaluate", map[string]interface{}{"expression": "document"})
+	var doc struct {
+		Result struct {
+			ObjectID string `json:"objectId"`
+		} `json:"result"`
 	}
-	if e := text("4242"); !strings.Contains(e, "bound to it") {
-		t.Fatalf("text into a frame of another site after tampering: %q", e)
+	if _ = json.Unmarshal(res, &doc); e != "" || strings.Count(doc.Result.ObjectID, ".") != 2 {
+		t.Fatalf("object id of document: %s %s", res, e)
 	}
-	if e := key("Enter", 13); !strings.Contains(e, "bound to it") {
-		t.Fatalf("Enter into a frame of another site after tampering: %q", e)
+	isolate := strings.SplitN(doc.Result.ObjectID, ".", 2)[0]
+	ownObj := false
+	for id := 1; id <= 60; id++ {
+		oid := fmt.Sprintf("%s.%d.1", isolate, id)
+		ownObj = ownObj || strings.Contains(call("Runtime.getProperties", map[string]interface{}{"objectId": oid}), "oko's own") ||
+			strings.Contains(call("Runtime.callFunctionOn", map[string]interface{}{"functionDeclaration": "function () {}", "objectId": doc.Result.ObjectID,
+				"arguments": []interface{}{map[string]interface{}{"objectId": oid}}}), "oko's own")
 	}
-	if got := frameText(); strings.Contains(got, "4242") || strings.Contains(got, "| paid") {
-		t.Fatalf("the frame of another site was typed into: %s", got)
+	if !ownObj {
+		t.Fatal("the check's world was reachable by object id")
 	}
-	// The same frame inside a closed shadow root is found too.
-	frame(alt+"/frame-child.html", "closed")
-	if e := click(250, 380); !strings.Contains(e, "bound to it") {
-		t.Fatalf("click into a frame of another site in a closed shadow root: %q", e)
+	refused("an object id of unknown form", call("Runtime.getProperties", map[string]interface{}{"objectId": "{\"injectedScriptId\":1,\"id\":1}"}), "cannot tell which world")
+	eval(`document.querySelector('.okoprobe iframe').focus(), 1`)
+	frameEval(`document.getElementById('card').focus(), 1`)
+	refused("text into the frame after tampering", text("4242", 0), "keyboard focus is in a frame", bound)
+	refused("click under the frame after tampering", click(`document.getElementById('under')`), "over a frame", bound)
+	if got := frameEval(`document.getElementById('card').value + ' | ' + document.getElementById('st').textContent + ' | ' + window.__d`); got != " | unpaid | 0" {
+		t.Fatalf("the frame of another site was driven: %s", got)
+	}
+	if e := call("Page.reload", map[string]interface{}{}); e != "" {
+		t.Fatal(e)
+	}
+	waitFor(t, func() bool {
+		res, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"expression": "document.readyState === 'complete' && !!document.getElementById('email')", "returnByValue": true})
+		return e == "" && strings.Contains(string(res), "true")
+	})
+
+	// Review bypass 2: on a scrolled page the click point and the page point
+	// differ. A button under a frame of another site that sits lower in the
+	// document is not clicked; one clear of it, further down, is.
+	eval(`(() => { const s = document.createElement('div'); s.style.height = '4000px'; document.body.appendChild(s); return 1 })()`)
+	button("under2", "position:absolute;left:100px;top:1600px;z-index:1")
+	button("below", "position:absolute;left:50px;top:2000px")
+	frame(alt+"/frame-child.html", "", "position:absolute;left:0;top:1500px;z-index:2147483647")
+	eval(`window.scrollTo(0, 1400), 1`)
+	refused("click under the frame on a scrolled page", click(`document.getElementById('under2')`), "over a frame", bound)
+	if got := eval(`window.under2`); got != "0" {
+		t.Fatalf("covered button clicked %s times", got)
+	}
+	if e := click(`document.getElementById('below')`); e != "" {
+		t.Fatalf("click on a page button on a scrolled page: %s", e)
+	}
+	if got := eval(`window.below + ' ' + (scrollY > 1000)`); got != "1 true" {
+		t.Fatalf("page button on a scrolled page: clicks, scrolled: %s", got)
+	}
+	if got := frameEval(`String(window.__d)`); got != "0" {
+		t.Fatalf("the frame of another site got %s mousedowns", got)
+	}
+	eval(`window.scrollTo(0, 0), 1`)
+
+	// A view scaled by emulation maps points differently: not relayed.
+	refused("emulation scale", call("Emulation.setDeviceMetricsOverride", map[string]interface{}{"width": 800, "height": 600, "deviceScaleFactor": 1, "mobile": false, "scale": 2}), "scale is not relayed")
+
+	// The frame inside a closed shadow root is found too.
+	button("under3", "position:fixed;left:100px;top:100px;z-index:1")
+	frame(alt+"/frame-child.html", "closed", fixed)
+	refused("click under a frame in a closed shadow root", click(`document.getElementById('under3')`), "over a frame", bound)
+
+	// No frame is driven, one of the tab's own site included.
+	frame(base+"/frame-child.html", "", fixed)
+	inner := `document.querySelector('.okoprobe iframe').contentDocument.getElementById('card')`
+	refused("click in an own-site frame", click(inner), "the element is inside a frame", bound)
+	eval(inner + `.focus(), 1`)
+	refused("text into an own-site frame", text("1111", 0), "keyboard focus is in a frame", bound)
+	refused("text for an element of an own-site frame", text("1111", node(inner)), "inside a frame")
+	if got := eval(inner + `.value`); got != "" {
+		t.Fatalf("own-site frame field holds %q", got)
 	}
 
-	// The page itself and a frame of its own site are driven as before.
-	eval(`document.querySelectorAll('.okoprobe').forEach((n) => n.remove()), 1`)
-	eval(`document.getElementById('email').scrollIntoView({block: 'center'}), 1`)
-	box := eval(`(() => { const r = document.getElementById('email').getBoundingClientRect(); return Math.round(r.left + 5) + ',' + Math.round(r.top + r.height / 2) })()`)
-	var bx, by int
-	_, _ = fmt.Sscanf(box, "%d,%d", &bx, &by)
-	if e := click(bx, by); e != "" {
+	// The page itself is driven: a click focuses a field, text and keys go
+	// to the element that holds focus and to no other.
+	eval(`document.querySelectorAll('.okoprobe, .okoprobe-b').forEach((n) => n.remove()), 1`)
+	email = node(`document.getElementById('email')`)
+	if e := click(`document.getElementById('email')`); e != "" {
 		t.Fatalf("click on the page: %s", e)
 	}
-	if e := text("me@x.io"); e != "" {
+	if e := text("me@x.io", email); e != "" {
 		t.Fatalf("text on the page: %s", e)
+	}
+	refused("text for an element without focus", text("zz", node(`document.getElementById('notes')`)), "does not hold keyboard focus")
+	if e := key("Enter", 13, email); e != "" {
+		t.Fatalf("Enter on the page: %s", e)
 	}
 	if got := eval(`document.getElementById('email').value`); got != "me@x.io" {
 		t.Fatalf("page field holds %q", got)
 	}
-	frame(base+"/frame-child.html", "")
-	eval(`document.querySelector('.okoprobe iframe').contentDocument.getElementById('card').focus(), 1`)
-	if e := text("1111"); e != "" {
-		t.Fatalf("text into a frame of the tab's own site: %s", e)
+	if got := eval(`document.getElementById('out').textContent`); !strings.HasPrefix(got, "sent me@x.io") {
+		t.Fatalf("Enter did not submit: %q", got)
 	}
-	if got := eval(`document.querySelector('.okoprobe iframe').contentDocument.getElementById('card').value`); got != "1111" {
-		t.Fatalf("own-site frame field holds %q", got)
+
+	// A tab oko opened itself is not bound and takes raw input as before.
+	h.mustJS("oko.setAllowNew(true)")
+	waitFor(t, func() bool { return strings.Contains(oko(t, "ext", "status"), "may open its own tabs") })
+	res, e = r.call("", "Target.createTarget", map[string]interface{}{"url": base + "/form.html"})
+	var nt struct {
+		TargetID string `json:"targetId"`
+	}
+	if _ = json.Unmarshal(res, &nt); e != "" || nt.TargetID == "" {
+		t.Fatalf("new tab: %s %s", res, e)
+	}
+	own := attach(nt.TargetID)
+	waitFor(t, func() bool { return evalIn(own, `!!document.getElementById('email')`) == "true" })
+	evalIn(own, `document.getElementById('email').focus(), 1`)
+	if _, e := r.call(own, "Input.insertText", map[string]interface{}{"text": "raw"}); e != "" {
+		t.Fatalf("raw input on oko's own tab: %s", e)
+	}
+	if got := evalIn(own, `document.getElementById('email').value`); got != "raw" {
+		t.Fatalf("oko's own tab field holds %q", got)
 	}
 }

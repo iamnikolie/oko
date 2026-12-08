@@ -52,9 +52,12 @@ drives that tab through a bridge on 127.0.0.1 — the same commands, your logins
 oko only ever sees tabs you handed over, and each stays on the site it was
 handed over on: oko cannot send it to another site, and lets go of it when the
 page goes to one (hand it over again there). Frames of other sites inside it
-(an embedded widget, or one a command adds) are listed but not driven: no
-script in them, no click at a point over them, no keys or text while one holds
-focus. Screenshots still show their pixels. Within that site oko has what the
+(an embedded widget, or one a command adds) are listed but not driven, and
+input goes only to the page itself: such a tab takes no raw input from oko;
+`click`, `hover`, `type`, `fill` and `press` name an element, and the
+extension sends the input itself, refusing an element inside any frame (of
+the same site too), a click point over a frame, and keys while a frame holds
+focus. Screenshots still show the frames' pixels. Within that site oko has what the
 page has — its DOM, script-readable cookies and storage, requests made as you —
 so hand over only sites you would let an agent use. Opening its own tabs is an
 opt-in, and lets oko open any site in that Chrome profile.

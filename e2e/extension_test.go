@@ -347,6 +347,10 @@ func TestExtensionProfile(t *testing.T) {
 	oko(t, "-p", "mine", "type", "typed")
 	oko(t, "-p", "mine", "press", "Enter")
 	must(t, oko(t, "-p", "mine", "eval", "document.getElementById('notes').textContent"), "typed")
+	// --human on a handed tab: no mouse path, the same checked input.
+	oko(t, "-p", "mine", "--human", "click", "#notes")
+	oko(t, "-p", "mine", "--human", "type", "--into", "#notes", "hu")
+	must(t, oko(t, "-p", "mine", "eval", "document.getElementById('notes').textContent"), "hu")
 	oko(t, "-p", "mine", "scroll")
 	// The user's own Chrome: a page's confirm() is declined unless asked for.
 	// The user's own Chrome: a page's confirm() is declined unless asked for.

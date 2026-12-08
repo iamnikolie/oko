@@ -214,7 +214,7 @@ func (s *session) pickOption(p *rod.Page, el *rod.Element, value, d string) (msg
 	})
 	if !picked {
 		if isOpen() {
-			_ = p.KeyActions().Type(input.Escape).Do()
+			_ = s.pressKeys(p, nil, nil, []input.Key{input.Escape})
 		}
 		return "", "the picker did not take the click", nil
 	}

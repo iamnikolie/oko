@@ -200,13 +200,21 @@ server with a stub `chrome` object (`chrome.runtime.sendMessage` resolving to
   only to http(s) and about:blank, and only on the site the tab was handed
   over on (the extension lets go of a tab whose page goes to another site).
   Commands on a frame of the tab (a child session) run only while that frame
-  shows the tab's site; a frame of another site is refused. Input sent to the
-  page is checked first: a click with Chrome's own hit test
-  (`DOM.getNodeForLocation`, no script asked), keys and text against the frame
-  holding focus, read from an isolated world of random name that oko commands
-  can neither create nor address by context id (closed shadow roots searched
-  through `DOM.describeNode`); input that would land in a frame of another
-  site is refused.
+  shows the tab's site; a frame of another site is refused. A handed-over tab
+  takes no raw `Input.*`: oko's click, hover, type, fill and press come as
+  `Oko.*` methods naming an element (a backend node id). The extension
+  resolves it in an isolated world of random name in the tab's top document,
+  refuses an element in any frame, and sends the input itself: a click at a
+  point the world (`elementFromPoint`) and Chrome's own hit test
+  (`DOM.getNodeForLocation` in document coordinates, scroll from
+  `Page.getLayoutMetrics`) both place on the element and on no frame, keys and
+  text only while that element, or the page and no frame, holds focus (closed
+  shadow roots searched through `DOM.describeNode`). oko commands cannot reach
+  the world: its name prefix (`worldName`, `objectGroup`), its context ids,
+  any `uniqueContextId` and object ids of its contexts are refused, and its
+  `Runtime` events are dropped. Emulation that scales or shifts the view is
+  refused on such a tab, and a pinch-zoomed page is not clicked. Tabs oko
+  opened itself take raw input as before.
 - Network events reach oko without Cookie, Set-Cookie and Authorization
   headers, and without the *ExtraInfo events that carry raw cookies
   (`scrub.js`, again in the bridge). Script in the page (`eval`) still reads

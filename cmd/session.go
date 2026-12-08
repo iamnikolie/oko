@@ -46,6 +46,8 @@ type session struct {
 
 	mu    sync.Mutex
 	notes []string // dialogs answered during the command
+	// boundTabs caches bound (see bound.go) per tab.
+	boundTabs map[proto.TargetTargetID]bool
 }
 
 var errNotRunning = errors.New("browser not running (start it with 'oko up')")

@@ -337,10 +337,14 @@ oko ext release          # give back this Chrome profile's tabs;  oko ext unpair
   refused ("bound to"), and when the page itself goes to another site (a link,
   a redirect, a login on another domain) oko lets go of the tab. Frames of
   other sites inside it are not driven: `snap` lists them as
-  `(not driven: this frame shows …)`, their refs are refused, and a click over
-  one or typing while one holds focus is refused ("over a frame of",
-  "keyboard focus is in a frame of"). Payment widgets and other third-party
-  forms in a handed tab need the user's hands. Ask the user
+  `(not driven: this frame shows …)` and their refs are refused. Input goes
+  only to the page itself: `click`/`fill`/`type` on an element in any frame
+  (own site too), a click whose point is over a frame or covered, and keys
+  while a frame holds focus are refused ("inside a frame", "over a frame",
+  "keyboard focus is in a frame", "covered"). `--human` has no mouse path or
+  wheel there (plain element clicks, script scrolling). Payment widgets,
+  editors in iframes and other framed forms in a handed tab need the user's
+  hands. Ask the user
   to hand over a tab on that site; tabs oko opened itself are not bound.
 - `open --new`, `revive` and other new-tab paths need the popup's opt-in
   "Let oko open its own tabs"; such tabs go into an orange "oko" group.
