@@ -21,19 +21,17 @@ import (
 // Edits keep everything else in the file as it was: other keys keep their
 // order, other hooks stay, and the old file is kept as <file>.oko.bak.
 
-const hookMarker = "oko picks --hook"
-
-// hookSpec is one hook oko installs.
+// hookSpec is one hook oko installs: its command is the oko binary followed by
+// exactly args.
 type hookSpec struct {
 	event   string // hooks.<event>
-	marker  string // what identifies oko's command there
 	args    string // appended to the oko binary
 	timeout string // seconds
 }
 
 var (
-	picksHookSpec = hookSpec{"UserPromptSubmit", hookMarker, " picks --hook", "5"}
-	doneHookSpec  = hookSpec{"SessionEnd", "oko done --hook", " done --hook", "5"}
+	picksHookSpec = hookSpec{"UserPromptSubmit", " picks --hook", "5"}
+	doneHookSpec  = hookSpec{"SessionEnd", " done --hook", "5"}
 )
 
 // specsFor lists the hooks an agent gets.
@@ -164,10 +162,66 @@ func hookCommand(h hookSpec) string {
 			}
 		}
 	}
-	if strings.ContainsAny(bin, " '\"$`\\") {
-		bin = "'" + strings.ReplaceAll(bin, "'", `'\''`) + "'"
+	return shellQuote(bin) + h.args
+}
+
+// shellQuote leaves a word as is when every character is safe in a shell, and
+// single-quotes it otherwise (so ; & | ( ) < > * ? # newline and the rest are
+// all inert).
+func shellQuote(s string) string {
+	safe := s != ""
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_@%+=:,./-", r)) {
+			safe = false
+			break
+		}
 	}
-	return bin + h.args
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// shellUnquote undoes shellQuote: one word, either bare and safe or made of
+// single-quoted runs joined by \'.
+func shellUnquote(w string) (string, bool) {
+	if w == "" {
+		return "", false
+	}
+	if w[0] != '\'' {
+		return w, shellQuote(w) == w
+	}
+	var b strings.Builder
+	for i := 0; i < len(w); {
+		if strings.HasPrefix(w[i:], `\'`) {
+			b.WriteByte('\'')
+			i += 2
+			continue
+		}
+		if w[i] != '\'' {
+			return "", false
+		}
+		end := strings.IndexByte(w[i+1:], '\'')
+		if end < 0 {
+			return "", false
+		}
+		b.WriteString(w[i+1 : i+1+end])
+		i += end + 2
+	}
+	return b.String(), true
+}
+
+// isOkoCommand reports whether command is oko's own hook command of that kind:
+// one word that is an oko binary (any path, bare or quoted as hookCommand
+// quotes it) followed by exactly the hook's arguments. A foreign hook that only
+// mentions oko, wraps it or chains more after it is not.
+func isOkoCommand(command string, spec hookSpec) bool {
+	bin, ok := strings.CutSuffix(strings.TrimSpace(command), spec.args)
+	if !ok {
+		return false
+	}
+	path, ok := shellUnquote(bin)
+	return ok && filepath.Base(path) == "oko"
 }
 
 // ---- order-preserving JSON object edits
@@ -247,11 +301,11 @@ func setKey(kvs []jsonKV, k string, v json.RawMessage) []jsonKV {
 	return kvs
 }
 
-func isOkoHook(raw json.RawMessage, marker string) bool {
+func isOkoHook(raw json.RawMessage, spec hookSpec) bool {
 	var h struct {
 		Command string `json:"command"`
 	}
-	return json.Unmarshal(raw, &h) == nil && strings.Contains(h.Command, marker)
+	return json.Unmarshal(raw, &h) == nil && isOkoCommand(h.Command, spec)
 }
 
 // editHooks rewrites the file's hooks.<spec.event>: drops every oko hook of
@@ -289,7 +343,7 @@ func editHooks(content []byte, spec hookSpec, install bool, cmd string) (had boo
 		}
 		var keep []json.RawMessage
 		for _, h := range hs {
-			if isOkoHook(h, spec.marker) {
+			if isOkoHook(h, spec) {
 				had = true
 				continue
 			}
@@ -344,7 +398,7 @@ func installedCommand(content []byte, spec hookSpec) string {
 	}
 	for _, g := range f.Hooks[spec.event] {
 		for _, h := range g.Hooks {
-			if strings.Contains(h.Command, spec.marker) {
+			if isOkoCommand(h.Command, spec) {
 				return h.Command
 			}
 		}
