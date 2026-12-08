@@ -19,6 +19,11 @@ import (
 // helloTimeout is how long a fresh /ext connection has to say who it is.
 const helloTimeout = 10 * time.Second
 
+// maxExtWaiting bounds /ext connections that have not authenticated yet: any
+// local program or web page can open one, and each is held until its
+// handshake ends.
+const maxExtWaiting = 8
+
 // extConn is the live link to the paired extension.
 type extConn struct {
 	ws     *wsConn
@@ -110,6 +115,25 @@ func (e *extConn) close() {
 func (s *Server) extHandler() http.Handler {
 	return newExtWS(func(ws *wsConn) {
 		origin := ws.Request().Header.Get("Origin")
+		s.mu.Lock()
+		full := s.extWaiting >= maxExtWaiting
+		if !full {
+			s.extWaiting++
+		}
+		s.mu.Unlock()
+		if full {
+			_ = ws.Send(`{"type":"refused","reason":"too many connections waiting to authenticate"}`)
+			return
+		}
+		var once sync.Once
+		authenticated := func() {
+			once.Do(func() {
+				s.mu.Lock()
+				s.extWaiting--
+				s.mu.Unlock()
+			})
+		}
+		defer authenticated()
 		_ = ws.SetReadDeadline(time.Now().Add(helloTimeout))
 		raw, err := ws.Receive()
 		if err != nil {
@@ -142,6 +166,7 @@ func (s *Server) extHandler() http.Handler {
 			return
 		}
 		_ = ws.SetReadDeadline(time.Time{})
+		authenticated()
 		e.sendMu.Lock()
 		e.ch = ch
 		e.sendMu.Unlock()

@@ -29,3 +29,29 @@ func TestReadCards(t *testing.T) {
 		"Orders pending · 1", // stat tile compacted
 	)
 }
+
+// Whatever a page prints reaches the terminal without control characters:
+// escape sequences are the page's way to repaint the agent's screen.
+func TestPageTextHasNoControlChars(t *testing.T) {
+	oko(t, "open", base+"/escape.html")
+	for name, out := range map[string]string{
+		"eval title": oko(t, "eval", "document.title"),
+		"eval text":  oko(t, "eval", "document.getElementById('p').textContent"),
+		"text":       oko(t, "text"),
+		"html":       oko(t, "html", "#p"),
+		"read":       oko(t, "read"),
+		"snap":       oko(t, "snap", "--text"),
+		"tabs":       oko(t, "tabs"),
+		"console":    oko(t, "console"),
+	} {
+		for _, r := range out {
+			if r == 0x1b || r == 0x07 || (r < 0x20 && r != '\n' && r != '\t') || (r >= 0x7f && r <= 0x9f) {
+				t.Fatalf("%s: control char %q in output:\n%q", name, r, out)
+			}
+		}
+	}
+	// Text stays readable around the stripped sequences.
+	must(t, oko(t, "eval", "document.title"), "red", "end")
+	must(t, oko(t, "console"), "logREDEND")
+	must(t, oko(t, "text", "#p"), "AspoofB")
+}

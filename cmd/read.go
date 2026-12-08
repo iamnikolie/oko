@@ -222,6 +222,10 @@ func snapshot(p *rod.Page, o snapOpts) error {
 		fs, frs := frameSnapshots(p, o)
 		for i, fr := range frs {
 			fmt.Fprintf(stdout, "-- frame f%d %q (%s) --\n", i+1, fs[i].Title, fs[i].Origin)
+			if fr == nil && fs[i].Why != "" {
+				fmt.Fprintf(stdout, "  (not driven: %s)\n", fs[i].Why)
+				continue
+			}
 			if fr == nil {
 				fmt.Fprintln(stdout, "  (could not read this frame)")
 				continue
@@ -456,6 +460,7 @@ var evalCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		js := strings.TrimSpace(args[0])
 		return run(func(s *session) error {
+			s.writes = true
 			p, err := s.page()
 			if err != nil {
 				return err

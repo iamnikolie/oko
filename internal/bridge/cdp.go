@@ -40,6 +40,9 @@ type vsession struct {
 type frameRef struct {
 	tabID   int
 	session string
+	// url is the page the frame shows, as Chrome last reported it ("" when
+	// it has not said).
+	url string
 }
 
 // frameWait bounds how long attaching to a frame waits for Chrome to report it.
@@ -187,6 +190,9 @@ func (s *hub) browserCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
 		if t := s.tabByTarget(p.TargetID); t != nil {
 			vs.tabID = t.TabID
 		} else if f, ok := s.findFrame(ctx, p.TargetID); ok {
+			if why := s.frameDenied(f.tabID, f.session); why != "" {
+				return nil, &cdpError{Code: -32000, Message: why}
+			}
 			vs.tabID, vs.child = f.tabID, f.session
 		} else {
 			return nil, &cdpError{Code: -32602, Message: "tab " + short(p.TargetID) + " is not handed to oko (only tabs given in the oko extension popup can be driven)"}
@@ -288,6 +294,30 @@ func randomID() string {
 	return s
 }
 
+// attachedTo reports whether client c holds a session on tab tabID: only
+// such a client may use the real session id of one of that tab's frames.
+func (s *hub) attachedTo(c *cdpClient, tabID int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, vs := range s.sessions {
+		if vs.client == c && vs.tabID == tabID {
+			return true
+		}
+	}
+	return false
+}
+
+// tabPin is the site a handed-over tab is bound to ("" when none: oko's own
+// tab, or a blank tab not yet on a site).
+func (s *hub) tabPin(tabID int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t := s.tabs[tabID]; t != nil && !t.Own {
+		return t.Pin
+	}
+	return ""
+}
+
 func (s *hub) tabByTarget(id string) *Tab {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -298,6 +328,37 @@ func (s *hub) tabByTarget(id string) *Tab {
 		}
 	}
 	return nil
+}
+
+// frameDenied explains why the child target (an out-of-process frame) with
+// session id session of tab tabID may not be driven, or returns "". A tab
+// handed over on a site is bound to that site, and so are its frames: a
+// frame showing another site (one the page embeds, or one a command put
+// there) would give oko that site with the user's cookies for it. A frame
+// whose page is not known is refused too.
+func (s *hub) frameDenied(tabID int, session string) string {
+	pin := s.tabPin(tabID)
+	if pin == "" {
+		return ""
+	}
+	s.mu.Lock()
+	u, known := "", false
+	for _, f := range s.frames {
+		if f.tabID == tabID && f.session == session {
+			u, known = f.url, true
+			break
+		}
+	}
+	s.mu.Unlock()
+	host := hostOf(u)
+	if known && host == pin {
+		return ""
+	}
+	if host == "" {
+		host = "a page oko cannot place"
+	}
+	return "this frame shows " + host + "; the tab was handed to oko on " + pin +
+		" and is bound to it, so oko drives only frames of " + pin
 }
 
 // findFrame locates a child target (an out-of-process frame) of a handed-over
@@ -337,12 +398,18 @@ func (s *hub) sessionCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
 	switch {
 	case vs != nil && vs.client == c:
 		er.TabID, er.SessionID = vs.tabID, vs.child
-	case isChild:
+	case isChild && s.attachedTo(c, childTab):
 		er.TabID, er.SessionID = childTab, req.SessionID
 	default:
 		return nil, &cdpError{Code: -32001, Message: "Session with given id not found."}
 	}
-	if why := clientAllowed(req.Method, req.Params); why != "" {
+	if er.SessionID != "" {
+		// The frame may have moved to another site since it was attached.
+		if why := s.frameDenied(er.TabID, er.SessionID); why != "" {
+			return nil, &cdpError{Code: -32000, Message: why}
+		}
+	}
+	if why := clientAllowed(req.Method, req.Params, s.tabPin(er.TabID)); why != "" {
 		return nil, &cdpError{Code: -32601, Message: why}
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, extCallTimeout)
@@ -446,11 +513,35 @@ func (s *hub) dropClient(c *cdpClient) {
 // Events of a child target (out-of-process frame) go to the client sessions
 // attached to that child, under their own session ids.
 func (s *hub) routeEvent(tabID int, child, method string, params json.RawMessage) {
+	params, ok := scrubEvent(method, params)
+	if !ok {
+		return
+	}
+	if child != "" && method == "Page.frameNavigated" {
+		// The child's own document moved: remember where, for frameDenied.
+		var p struct {
+			Frame struct {
+				ParentID string `json:"parentId"`
+				URL      string `json:"url"`
+			} `json:"frame"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.Frame.ParentID == "" {
+			s.mu.Lock()
+			for id, f := range s.frames {
+				if f.tabID == tabID && f.session == child {
+					f.url = p.Frame.URL
+					s.frames[id] = f
+				}
+			}
+			s.mu.Unlock()
+		}
+	}
 	if child == "" {
 		var p struct {
 			SessionID  string `json:"sessionId"`
 			TargetInfo struct {
 				TargetID string `json:"targetId"`
+				URL      string `json:"url"`
 			} `json:"targetInfo"`
 			TargetID string `json:"targetId"`
 		}
@@ -460,7 +551,16 @@ func (s *hub) routeEvent(tabID int, child, method string, params json.RawMessage
 				s.mu.Lock()
 				s.children[p.SessionID] = tabID
 				if p.TargetInfo.TargetID != "" {
-					s.frames[p.TargetInfo.TargetID] = frameRef{tabID: tabID, session: p.SessionID}
+					s.frames[p.TargetInfo.TargetID] = frameRef{tabID: tabID, session: p.SessionID, url: p.TargetInfo.URL}
+				}
+				s.mu.Unlock()
+			}
+		case "Target.targetInfoChanged":
+			if json.Unmarshal(params, &p) == nil && p.TargetInfo.TargetID != "" {
+				s.mu.Lock()
+				if f, ok := s.frames[p.TargetInfo.TargetID]; ok && f.tabID == tabID {
+					f.url = p.TargetInfo.URL
+					s.frames[p.TargetInfo.TargetID] = f
 				}
 				s.mu.Unlock()
 			}

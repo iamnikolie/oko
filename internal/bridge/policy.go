@@ -41,18 +41,22 @@ func loadPolicy() {
 
 // clientAllowed explains why an oko command may not send method to a
 // handed-over tab, or returns "".
-func clientAllowed(method string, params json.RawMessage) string {
+// pin is the site the tab is bound to ("" when none).
+func clientAllowed(method string, params json.RawMessage, pin string) string {
 	loadPolicy()
 	if !clientMethod[method] {
 		return method + ": not allowed through the oko extension (only what oko's page commands need; " +
-			"cookies, storage, other tabs and the browser stay out of reach)"
+			"cookie and storage methods, other tabs and the browser stay out of reach)"
 	}
 	if method == "Page.navigate" {
 		var p struct {
 			URL string `json:"url"`
 		}
 		_ = json.Unmarshal(params, &p)
-		return navigableURL(p.URL)
+		if why := navigableURL(p.URL); why != "" {
+			return why
+		}
+		return pinnedURL(pin, p.URL)
 	}
 	return ""
 }
@@ -74,4 +78,37 @@ func navigableURL(u string) string {
 		return ""
 	}
 	return pu.Scheme + ": URLs cannot be opened through the extension (http, https and about:blank only)"
+}
+
+// hostOf is the host (with a non-default port) of an http(s) URL, else "";
+// http and https of one host count as the same site (extension/background.js
+// has the same rule).
+func hostOf(u string) string {
+	pu, err := url.Parse(u)
+	if err != nil {
+		return ""
+	}
+	def := map[string]string{"http": "80", "https": "443"}[strings.ToLower(pu.Scheme)]
+	if def == "" || pu.Hostname() == "" {
+		return ""
+	}
+	host := strings.ToLower(pu.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if p := pu.Port(); p != "" && p != def {
+		host += ":" + p
+	}
+	return host
+}
+
+// pinnedURL explains why a tab bound to the site pin may not be sent to u,
+// or returns "".
+func pinnedURL(pin, u string) string {
+	host := hostOf(u)
+	if pin == "" || host == "" || host == pin {
+		return ""
+	}
+	return "this tab was handed to oko on " + pin + " and is bound to it; hand over a tab on " + host +
+		" (or let oko open its own tabs) to drive that site"
 }

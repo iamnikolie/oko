@@ -325,7 +325,7 @@ func TestExtensionProfile(t *testing.T) {
 	// Hand over a tab: the main commands work on it unchanged.
 	form := h.openTab(base + "/form.html")
 	h.mustJS(fmt.Sprintf("oko.giveTab(%d)", form))
-	if got := h.mustJS(fmt.Sprintf(`Promise.all([chrome.action.getTitle({tabId: %d}), chrome.action.getBadgeText({}), chrome.action.getTitle({})]).then((v) => v.join("|"))`, form)); got != `"oko controls this tab||oko"` {
+	if got := h.mustJS(fmt.Sprintf(`Promise.all([chrome.action.getTitle({tabId: %d}), chrome.action.getBadgeText({}), chrome.action.getTitle({})]).then((v) => v.join("|"))`, form)); got != `"oko controls this tab while it shows `+strings.TrimPrefix(base, "http://")+`||oko"` {
 		t.Fatalf("toolbar for a held tab: %s", got)
 	}
 	waitFor(t, func() bool { return strings.Contains(oko(t, "ext", "status"), "tabs handed to oko: 1") })
@@ -347,8 +347,15 @@ func TestExtensionProfile(t *testing.T) {
 	oko(t, "-p", "mine", "type", "typed")
 	oko(t, "-p", "mine", "press", "Enter")
 	must(t, oko(t, "-p", "mine", "eval", "document.getElementById('notes').textContent"), "typed")
+	// --human on a handed tab: no mouse path, the same checked input.
+	oko(t, "-p", "mine", "--human", "click", "#notes")
+	oko(t, "-p", "mine", "--human", "type", "--into", "#notes", "hu")
+	must(t, oko(t, "-p", "mine", "eval", "document.getElementById('notes').textContent"), "hu")
 	oko(t, "-p", "mine", "scroll")
-	must(t, oko(t, "-p", "mine", "click", "text=Confirm me"), "accepted")
+	// The user's own Chrome: a page's confirm() is declined unless asked for.
+	// The user's own Chrome: a page's confirm() is declined unless asked for.
+	must(t, oko(t, "-p", "mine", "click", "text=Confirm me"), "dismissed")
+	must(t, oko(t, "-p", "mine", "--dialog", "accept", "click", "text=declined"), "accepted")
 	shot := strings.TrimSpace(oko(t, "-p", "mine", "shot"))
 	if fi, err := os.Stat(strings.Fields(shot)[0]); err != nil || fi.Size() < 1000 {
 		t.Fatalf("shot: %v %s", err, shot)
@@ -359,20 +366,26 @@ func TestExtensionProfile(t *testing.T) {
 	oko(t, "-p", "mine", "back")
 	oko(t, "-p", "mine", "wait", "#email")
 	oko(t, "-p", "mine", "open", base+"/upload.html")
-	file := filepath.Join(t.TempDir(), "note.txt")
+	updir := t.TempDir()
+	file := filepath.Join(updir, "note.txt")
 	_ = os.WriteFile(file, []byte("hi"), 0o600)
+	t.Setenv("OKO_UPLOAD_ROOTS", updir)
 	oko(t, "-p", "mine", "upload", "#f", file)
 	must(t, oko(t, "-p", "mine", "text", "#out"), "got note.txt")
 
-	// Cross-origin frames run in their own target: a child session through
-	// the same debugger attachment.
+	// A frame of another site runs in its own target. A handed-over tab is
+	// bound to the site it was handed over on, frames included: oko lists
+	// the frame and says why it does not drive it (TestCrossOriginFrame
+	// drives such frames on a Chrome oko launched).
 	oko(t, "-p", "mine", "open", base+"/frames.html?"+alt)
 	oko(t, "-p", "mine", "wait", "iframe")
+	waitFor(t, func() bool {
+		return strings.Contains(oko(t, "-p", "mine", "eval", "document.getElementById('pay').src"), "frame-child")
+	})
 	fs := oko(t, "-p", "mine", "snap")
-	must(t, fs, `-- frame f1 "Payment"`)
-	oko(t, "-p", "mine", "fill", ref(t, fs, `textbox "Card number"`), "4242")
-	oko(t, "-p", "mine", "click", ref(t, fs, `button "Pay"`))
-	must(t, oko(t, "-p", "mine", "snap", "--text"), "paid 4242")
+	must(t, fs, `-- frame f1 "Payment"`, "(not driven: this frame shows", "bound to it")
+	mustNot(t, fs, `textbox "Card number"`)
+	must(t, oko(t, "!", "-p", "mine", "fill", "f1e1", "4242"), "bound to it")
 
 	oko(t, "-p", "mine", "open", base+"/form.html")
 	must(t, oko(t, "-p", "mine", "console"), "boot")

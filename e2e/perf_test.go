@@ -18,8 +18,13 @@ func TestPerf(t *testing.T) {
 	}
 	heap := filepath.Join(dir, "h.heapsnapshot")
 	must(t, oko(t, "perf", "heap", "-o", heap), "JS heap")
-	if st, err := os.Stat(heap); err != nil || st.Size() < 10000 {
+	st, err := os.Stat(heap)
+	if err != nil || st.Size() < 10000 {
 		t.Fatalf("heap snapshot not written: %v", err)
+	}
+	// A heap holds every secret in the tab's JS heap: owner only.
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("heap snapshot mode %v, want 0600", st.Mode().Perm())
 	}
 	if os.Getenv("OKO_E2E_LIGHTHOUSE") != "" {
 		must(t, oko(t, "perf", "lighthouse"), "Performance")

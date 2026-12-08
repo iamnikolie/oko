@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -60,6 +62,55 @@ func TestSessionDriftNote(t *testing.T) {
 	must(t, as(t, "da", "eval", "location.pathname"), "navigated since your last command", "/article.html")
 	mustNot(t, as(t, "da", "eval", "1"), "navigated since")
 	as(t, "da", "close")
+}
+
+// A tab that moved to another origin since the caller last looked is not the
+// page the caller saw: writers (eval, click, fill…) refuse until it looks again
+// or passes --force. Reading keeps going, with a note, and counts as looking.
+func TestSessionOriginDrift(t *testing.T) {
+	up := filepath.Join(t.TempDir(), "up.txt")
+	if err := os.WriteFile(up, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OKO_UPLOAD_ROOTS", filepath.Dir(up))
+	a := tabID(as(t, "oa", "open", base+"/form.html"))
+	as(t, "oa", "snap")
+	// Someone else moves A's tab to another origin (localhost -> 127.0.0.1).
+	as(t, "ob", "--tab", a, "open", alt+"/article.html", "--force")
+
+	for _, w := range [][]string{
+		{"eval", "document.title"},
+		{"click", "text=Home"},
+		{"fill", "#email", "x"},
+		{"type", "x"},
+		{"press", "Enter"},
+		{"upload", "#f", up},
+	} {
+		got := as(t, "oa", append([]string{"!"}, w...)...)
+		must(t, got, "another origin", "--force")
+	}
+	// Refusing changed nothing: the same command is refused again.
+	must(t, as(t, "oa", "!", "eval", "1"), "another origin")
+
+	// Reading is allowed, notes the move, and counts as looking.
+	must(t, as(t, "oa", "text"), "navigated since your last command")
+	must(t, as(t, "oa", "eval", "location.pathname"), "/article.html")
+
+	// --force goes through without looking.
+	as(t, "ob", "--tab", a, "open", base+"/form.html", "--force")
+	must(t, as(t, "oa", "--force", "eval", "location.pathname"), "/form.html")
+
+	// Same-origin navigation keeps the plain note and does not block.
+	as(t, "ob", "--tab", a, "open", base+"/cards.html", "--force")
+	must(t, as(t, "oa", "eval", "location.pathname"), "navigated since your last command", "/cards.html")
+
+	// With --tab the tab's own history is kept per session.
+	as(t, "oc", "--tab", a, "snap")
+	as(t, "ob", "--tab", a, "open", alt+"/article.html", "--force")
+	must(t, as(t, "oc", "!", "--tab", a, "eval", "1"), "another origin")
+	as(t, "oc", "--tab", a, "text")
+	must(t, as(t, "oc", "--tab", a, "eval", "location.pathname"), "/article.html")
+	as(t, "oa", "close")
 }
 
 // A cold 'open --new' takes Chrome's startup blank tab instead of leaving it

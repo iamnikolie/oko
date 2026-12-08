@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -113,4 +114,20 @@ func TestClickAt(t *testing.T) {
 	must(t, oko(t, "eval", "document.title"), "0.25,0.75")
 	oko(t, "--human", "click", "#c", "--at", "0.8,0.2")
 	must(t, oko(t, "eval", "document.title"), "0.80,0.20")
+}
+
+// open takes http(s) and about:blank; file: needs --allow-file; the rest
+// (javascript:, data:, chrome:…) is refused before the browser sees it.
+func TestOpenSchemeAllowList(t *testing.T) {
+	for _, u := range []string{"javascript:alert(1)", "data:text/html,hi", "chrome://settings", "view-source:http://localhost/", "file:///etc/hosts"} {
+		must(t, oko(t, "!", "open", u), "not allowed")
+	}
+	must(t, oko(t, "open", "about:blank"), "about:blank")
+	must(t, oko(t, "open", base+"/form.html"), "/form.html")
+	file := filepath.Join(t.TempDir(), "f.html")
+	if err := os.WriteFile(file, []byte("<title>F</title>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	must(t, oko(t, "open", "--allow-file", "file://"+file), "F")
+	oko(t, "open", base+"/form.html")
 }

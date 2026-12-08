@@ -18,7 +18,7 @@ import (
 
 // Files is the unpacked extension.
 //
-//go:embed manifest.json background.js build.js restricted.js protocol.js popup.html popup.css popup.js cdp-policy.json icons/*.png
+//go:embed manifest.json background.js build.js restricted.js scrub.js protocol.js popup.html popup.css popup.js cdp-policy.json icons/*.png
 var Files embed.FS
 
 // buildFile holds the build hash in the written folder.

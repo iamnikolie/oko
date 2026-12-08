@@ -49,10 +49,22 @@ Since Chrome 136 the everyday Chrome profile cannot be started with a debugging
 port. The oko extension (MV3, in [`extension/`](extension/), embedded in the
 binary) closes that gap: you hand a tab over in its popup, and `oko -p mine …`
 drives that tab through a bridge on 127.0.0.1 — the same commands, your logins.
-oko only ever sees tabs you handed over; opening its own tabs is an opt-in.
+oko only ever sees tabs you handed over, and each stays on the site it was
+handed over on: oko cannot send it to another site, and lets go of it when the
+page goes to one (hand it over again there). Frames of other sites inside it
+(an embedded widget, or one a command adds) are listed but not driven, and
+input goes only to the page itself: such a tab takes no raw input from oko;
+`click`, `hover`, `type`, `fill` and `press` name an element, and the
+extension sends the input itself, refusing an element inside any frame (of
+the same site too), a click point over a frame, and keys while a frame holds
+focus. Screenshots still show the frames' pixels. Within that site oko has what the
+page has — its DOM, script-readable cookies and storage, requests made as you —
+so hand over only sites you would let an agent use. Opening its own tabs is an
+opt-in, and lets oko open any site in that Chrome profile.
 Pairing is a one-time code (`oko ext pair`); after that the extension, the
 bridge and oko commands authenticate each other on every connection without
-sending a secret, and only page-level CDP methods reach a tab. The toolbar eye
+sending a secret, and only page-level CDP methods reach a tab. Cookie and
+Authorization headers are taken out of the network events oko receives. The toolbar eye
 shows the link: open = connected, filled orange = this tab is oko's, closed =
 off, half-lidded red = the link failed a security check (oko then lets go of
 every tab).
@@ -173,7 +185,9 @@ profile, `oko watch on` back on.
 - Current tab is per caller session (`--session` / `$OKO_SESSION`, else
   `$CURSOR_CONVERSATION_ID`, `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID`, else a shared `default`), stored in
   `profiles/<name>/sessions/`. Agents sharing a profile get their own tabs;
-  navigating or closing another session's tab needs `--force`.
+  navigating or closing another session's tab needs `--force`. A tab that moved
+  to another origin since the session last looked blocks input, `eval` and
+  `upload` until the session reads it again (or passes `--force`).
 - Snapshots are built in the page: interactive elements get refs (`e12`) kept
   in a page-side map, stable across snapshots while the element lives.
 - Console history comes from Chrome's own replay on `Runtime.enable`, so
@@ -196,7 +210,16 @@ profile, `oko watch on` back on.
 - Commands hold a shared lock on the profile while they run; the idle
   closer closes the browser only when it can take that lock alone.
 - JS dialogs are answered during every command (they would otherwise freeze
-  the tab) and reported.
+  the tab) and reported: accepted by default, dismissed on an extension
+  profile (your own Chrome) unless `--dialog accept` / `$OKO_DIALOG` says so.
+
+`oko upload` reads only files under the current directory or a directory in
+`$OKO_UPLOAD_ROOTS` (a path list), after resolving symlinks; the current
+directory counts only below your home directory (not in `~`, `/` or above).
+It never reads from `~/.ssh`, `~/.aws`, `~/.azure`, `~/.gnupg`, `~/.oko`,
+`~/.claude*`, `~/.codex`, `~/.config`, `~/.netrc`, `~/.docker`, `~/.kube`,
+`~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.pgpass`, `~/.my.cnf`,
+`~/.password-store`, `~/Library` or `~/*_history`.
 
 Security: anything local can drive a Chrome with an open debugging port. Keep
 banking and primary accounts out of oko profiles.

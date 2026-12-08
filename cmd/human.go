@@ -125,7 +125,7 @@ func elementBox(el *rod.Element) (x, y, w, h float64, err error) {
 
 // humanScrollTo wheels until the element sits comfortably in the viewport.
 func (s *session) humanScrollTo(p *rod.Page, el *rod.Element) error {
-	if _, inFrame := frameOffsets[el]; inFrame {
+	if _, inFrame := frameOffsets[el]; inFrame || s.bound(p) {
 		// Wheel events over a frame scroll the frame; bring it into view
 		// directly instead, then re-read the frame offset via the box.
 		_, _ = el.Eval(`function () { this.scrollIntoView({block: 'center'}) }`)
@@ -161,6 +161,11 @@ func (s *session) humanScrollTo(p *rod.Page, el *rod.Element) error {
 
 // humanWheel scrolls by dy pixels in uneven wheel ticks with short pauses.
 func (s *session) humanWheel(p *rod.Page, dy float64) error {
+	if s.bound(p) {
+		// No raw input on a bound tab (bound.go): scroll by script.
+		_, err := p.Eval(`(dy) => { window.scrollBy(0, dy) }`, dy)
+		return err
+	}
 	s.ensureVisible(p)
 	x, y := s.mousePos(p)
 	dir := 1.0
@@ -194,6 +199,11 @@ func (s *session) humanClick(p *rod.Page, el *rod.Element, button proto.InputMou
 // humanClickAt is humanClick at a fixed point inside the element (fractions of
 // its box); nil picks a random point in the inner area.
 func (s *session) humanClickAt(p *rod.Page, el *rod.Element, button proto.InputMouseButton, count int, at *[2]float64) error {
+	if s.bound(p) {
+		// No raw input on a bound tab (bound.go), so no mouse path: the
+		// extension clicks the element itself.
+		return boundClick(p, el, button, count, at)
+	}
 	if err := s.humanScrollTo(p, el); err != nil {
 		return err
 	}
@@ -227,6 +237,9 @@ func (s *session) humanClickAt(p *rod.Page, el *rod.Element, button proto.InputM
 }
 
 func (s *session) humanHover(p *rod.Page, el *rod.Element) error {
+	if s.bound(p) {
+		return boundHover(p, el)
+	}
 	if err := s.humanScrollTo(p, el); err != nil {
 		return err
 	}
@@ -237,10 +250,10 @@ func (s *session) humanHover(p *rod.Page, el *rod.Element) error {
 	return s.humanMove(p, x+w*(0.25+rand.Float64()*0.5), y+h*(0.3+rand.Float64()*0.4))
 }
 
-// humanType types text key by key with uneven rhythm.
-func humanType(p *rod.Page, text string) error {
+// humanType types text key by key with uneven rhythm (see insertText for el).
+func (s *session) humanType(p *rod.Page, el *rod.Element, text string) error {
 	for _, r := range text {
-		if err := p.InsertText(string(r)); err != nil {
+		if err := s.insertText(p, el, string(r)); err != nil {
 			return err
 		}
 		d := jitter(40*time.Millisecond, 160*time.Millisecond)

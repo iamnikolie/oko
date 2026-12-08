@@ -6,6 +6,7 @@
 // authenticated both ways (protocol.js), and only the CDP methods in
 // cdp-policy.json reach a tab.
 import { restricted } from './restricted.js';
+import { scrubEvent } from './scrub.js';
 import { BUILD } from './build.js';
 import policy from './cdp-policy.json' with { type: 'json' };
 import {
@@ -19,11 +20,14 @@ const BRIDGE_METHODS = new Set(policy.bridge);
 const DEFAULT_PORT = 47222;
 const PROTOCOL = '1.3';
 
-// tabId -> { own: bool }. Mirrored to storage.session so a restarted worker
-// knows which attachments are its own; cleared when Chrome restarts.
+// tabId -> { own: bool, pin: host }. Mirrored to storage.session so a
+// restarted worker knows which attachments are its own; cleared when Chrome
+// restarts. pin is the site a handed-over tab is bound to (see leftPin).
 const controlled = new Map();
 const lastRelease = new Map(); // tabId -> reason, shown in the popup
-const children = new Map(); // tabId -> Set of child session ids (frames)
+// tabId -> Map of child session id (out-of-process frames, workers) ->
+// { targetId, url }: url is the page the child shows, as Chrome last said.
+const children = new Map();
 let loaded = null;
 
 let ws = null; // the socket being set up or in use
@@ -114,7 +118,8 @@ function paintTab(tabId) {
   const t = controlled.get(tabId);
   if (t && link === 'on') {
     chrome.action.setIcon({ tabId, path: eyeIcon('held') }).catch(() => {});
-    chrome.action.setTitle({ tabId, title: t.own ? 'oko opened and controls this tab' : 'oko controls this tab' }).catch(() => {});
+    const title = t.own ? 'oko opened and controls this tab' : 'oko controls this tab' + (t.pin ? ' while it shows ' + t.pin : '');
+    chrome.action.setTitle({ tabId, title }).catch(() => {});
   } else {
     chrome.action.setIcon({ tabId, path: eyeIcon(EYE[link] || 'off') }).catch(() => {});
     chrome.action.setTitle({ tabId, title: TITLE[link] || 'oko' }).catch(() => {});
@@ -135,6 +140,409 @@ function attachError(e) {
   return new Error(m);
 }
 
+// hostOf is the host (with a non-default port) of an http(s) URL, else ''.
+// http and https of one host count as the same site.
+export function hostOf(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'http:' || u.protocol === 'https:') return u.host.toLowerCase();
+  } catch { /* not a URL */ }
+  return '';
+}
+
+// leftPin explains why a handed-over tab whose page is now at url is no
+// longer oko's to drive, or returns ''. Handing over a tab gives oko that
+// site, not every site the browser is logged into: a tab is pinned to the
+// host it showed when handed over (a blank tab: to the first site it opens),
+// and oko lets go of it once it shows another. A tab oko opened itself (only
+// with the popup's opt-in) is not pinned: that opt-in already lets oko open
+// any site.
+function leftPin(v, url) {
+  if (!v || v.own) return '';
+  const host = hostOf(url);
+  if (!host) return '';
+  if (!v.pin) {
+    v.pin = host;
+    save().catch(() => {});
+    return '';
+  }
+  return host === v.pin ? '' : 'it left ' + v.pin + ' for ' + host;
+}
+
+// frameOffPin explains why a frame of a handed-over tab that shows url may
+// not be driven, or returns ''. The tab's site binds its frames too: a frame
+// of another site (one the page embeds, or one a command put there) would
+// give oko that site with the user's cookies for it. A frame whose page is
+// not known is refused as well.
+function frameOffPin(v, url) {
+  if (!v || v.own || !v.pin) return '';
+  const host = hostOf(url);
+  if (host === v.pin) return '';
+  return 'this frame shows ' + (host || 'a page oko cannot place') + '; the tab was handed to oko on ' + v.pin +
+    ' and is bound to it, so oko drives only frames of ' + v.pin;
+}
+
+// Input sent to a tab's page lands where Chrome routes it: a click in
+// whatever frame is under the point, keys and text in the frame that holds
+// focus. A frame of another site there would be driven with the user's
+// session for that site, and a raw event names only a point, so whatever
+// checked the point beforehand could be led astray (a scrolled page, a
+// rewritten DOM getter). So a tab the user handed over takes no raw Input.*
+// from oko at all. oko's own click, hover, type, fill and press come as Oko.*
+// methods instead (okoInput): they name an element, the extension finds it in
+// the tab's top document from an isolated world of its own, refuses one
+// inside any frame, and sends the input itself, a click only at a point that
+// Chrome's hit test and the world both place on that element.
+// Tabs oko opened itself (the popup's opt-in) are not bound and take raw
+// input as before.
+const OKO_METHODS = new Set(['Oko.bound', 'Oko.click', 'Oko.hover', 'Oko.insertText', 'Oko.key']);
+// Worlds the check makes carry this prefix and a random rest. Nothing an oko
+// command sends may reach one (ownWorldDenied), and their events never
+// reach oko (ownWorldEvent): the check must see the DOM as Chrome has it, not
+// as an oko command rewrote it.
+const PIN_WORLD = 'oko-pin-';
+const pinWorlds = new Map(); // tabId -> { loaderId, ctx }: the world the check looks from
+const ownCtx = new Map(); // tabId -> Set of execution context ids of those worlds
+const ownUnique = new Map(); // tabId -> Set of their unique context ids
+const OWNER = /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME|PORTAL)$/i; // nodeName is lower case in XHTML
+
+function ownSet(map, tabId) {
+  if (!map.has(tabId)) map.set(tabId, new Set());
+  return map.get(tabId);
+}
+
+// PIN_LIB is shared by the functions that run in the check's world: owner
+// (an element whose content is a frame), up (the shadow-including parent),
+// within (n is t or inside it, shadow trees included), placed (why t is not
+// an element of the top document itself, or '') and verdict (why a click at
+// x, y would not reach t, or ''; open shadow roots under the point are
+// followed down, closed ones are left to Chrome's own hit test).
+const PIN_LIB = `
+  const owner = ${OWNER};
+  const up = (n) => n.parentNode || n.host || null;
+  const within = (t, n) => { for (; n; n = up(n)) if (n === t) return true; return false; };
+  const placed = (t) => {
+    if (!t || t.nodeType !== 1 || !t.isConnected) return 'gone';
+    for (let r = t.getRootNode(); r !== document; r = r.host.getRootNode()) if (!r || !r.host) return 'frame';
+    return owner.test(t.nodeName) ? 'owner' : '';
+  };
+  const verdict = (t, x, y) => {
+    let hit = t.getRootNode().elementFromPoint(x, y);
+    if (!hit) return 'outside';
+    for (let i = 0; i < 64 && hit.shadowRoot; i++) {
+      const h = hit.shadowRoot.elementFromPoint(x, y);
+      if (!h || h === hit) break;
+      hit = h;
+    }
+    return owner.test(hit.nodeName) ? 'over-frame' : within(t, hit) ? '' : 'covered';
+  };`;
+
+// POINT_JS (on the target element, in the check's world): the integer
+// viewport point a click goes to (the middle of its visible part, or the
+// given fractions of its box), or why there is none.
+const POINT_JS = `function (fx, fy) {${PIN_LIB}
+  const why = placed(this);
+  if (why) return why;
+  const vw = document.documentElement.clientWidth || innerWidth, vh = document.documentElement.clientHeight || innerHeight;
+  let x = -1, y = -1;
+  if (typeof fx === 'number' && typeof fy === 'number') {
+    const b = this.getBoundingClientRect();
+    x = Math.floor(b.left + b.width * fx);
+    y = Math.floor(b.top + b.height * fy);
+  } else {
+    for (const r of this.getClientRects()) {
+      const l = Math.max(r.left, 0), t = Math.max(r.top, 0), rr = Math.min(r.right, vw), b = Math.min(r.bottom, vh);
+      if (rr - l >= 1 && b - t >= 1) { x = Math.floor((l + rr) / 2); y = Math.floor((t + b) / 2); break; }
+    }
+  }
+  if (!(x >= 0 && y >= 0 && x < vw && y < vh)) return 'outside';
+  return [x, y];
+}`;
+
+// AT_JS (on the target element, in the check's world): why a click at x, y
+// would not reach it, or ''.
+const AT_JS = `function (x, y) {${PIN_LIB}
+  return placed(this) || verdict(this, x, y);
+}`;
+
+// HIT_JS (on the node Chrome's hit test found, in the check's world): why a
+// click there does not reach target t, or ''.
+const HIT_JS = `function (t) {${PIN_LIB}
+  if (owner.test(this.nodeName)) return 'over-frame';
+  return within(t, this) ? '' : 'covered';
+}`;
+
+// FOCUS_JS (in the check's world): the element holding keyboard focus,
+// followed through shadow roots (closed ones on the way to t too), or null
+// for the page itself; a string says why keys may not be sent. With t, focus
+// must be on t or inside it.
+const FOCUS_JS = `function (t) {${PIN_LIB}
+  if (t) {
+    const why = placed(t);
+    if (why) return why;
+  }
+  const rootOf = (host) => {
+    for (let r = t ? t.getRootNode() : document; r !== document; r = r.host.getRootNode()) if (r.host === host) return r;
+    return null;
+  };
+  let e = document.activeElement;
+  for (;;) {
+    if (!e || e === document.body || e === document.documentElement) { e = null; break; }
+    if (owner.test(e.nodeName)) return 'focus-frame';
+    const sr = e.shadowRoot || rootOf(e);
+    if (sr && sr.activeElement) { e = sr.activeElement; continue; }
+    break;
+  }
+  if (t && !(e && within(t, e))) return 'not-focused';
+  return e;
+}`;
+
+const WHY = {
+  gone: 'the element is no longer on the page',
+  frame: 'the element is inside a frame',
+  owner: 'the element is a frame',
+  outside: 'no part of the element is in the viewport',
+  'over-frame': 'the element\'s click point is over a frame',
+  covered: 'the element is covered at its click point',
+  'focus-frame': 'keyboard focus is in a frame',
+  'not-focused': 'the element does not hold keyboard focus',
+};
+
+// ownWorldDenied explains why a client command would reach a world the
+// check made, or returns ''.
+function ownWorldDenied(tabId, params, v) {
+  const mine = 'that is oko\'s own world (it checks input there); oko commands may not reach it';
+  for (const k of ['worldName', 'objectGroup']) {
+    if (String(params[k] || '').startsWith(PIN_WORLD)) return mine;
+  }
+  if (params.uniqueContextId !== undefined && ((v && !v.own) || ownUnique.get(tabId)?.has(String(params.uniqueContextId)))) {
+    return 'uniqueContextId is not relayed to a tab handed over to oko; use contextId';
+  }
+  const ids = ownCtx.get(tabId);
+  for (const k of ['contextId', 'executionContextId']) {
+    if (params[k] !== undefined && ids?.has(Number(params[k]))) return mine;
+  }
+  // A remote object id names the context it lives in: <isolate>.<context>.<n>.
+  let bad = '';
+  const scan = (o, depth) => {
+    if (bad || !o || typeof o !== 'object' || depth > 4) return;
+    for (const [k, x] of Object.entries(o)) {
+      if (/objectId$/i.test(k) && x !== undefined) {
+        const m = /^-?\d+\.(-?\d+)\.-?\d+$/.exec(String(x));
+        if (!m) bad = 'oko cannot tell which world object id ' + JSON.stringify(String(x).slice(0, 40)) + ' belongs to';
+        else if (ids?.has(Number(m[1]))) bad = mine;
+      } else scan(x, depth + 1);
+    }
+  };
+  scan(params, 0);
+  return bad;
+}
+
+// ownWorldEvent reports whether a tab event is about a world the check made:
+// such events never reach oko (they would name the world and its ids).
+function ownWorldEvent(tabId, method, params) {
+  if (!method.startsWith('Runtime.') || !params) return false;
+  if (method === 'Runtime.executionContextCreated') {
+    const c = params.context || {};
+    if (String(c.name || '').startsWith(PIN_WORLD) || ownCtx.get(tabId)?.has(c.id)) {
+      ownSet(ownCtx, tabId).add(c.id);
+      if (c.uniqueId) ownSet(ownUnique, tabId).add(String(c.uniqueId));
+      return true;
+    }
+    return false;
+  }
+  const id = params.executionContextId ?? params.exceptionDetails?.executionContextId;
+  return id !== undefined && !!ownCtx.get(tabId)?.has(id);
+}
+
+// pinWorld is the check's world in the tab's top document, made anew for each
+// document (and when fresh is set), under a random name.
+async function pinWorld(tabId, top, fresh) {
+  let w = pinWorlds.get(tabId);
+  if (fresh || !w || w.loaderId !== top.loaderId) {
+    const { executionContextId } = await chrome.debugger.sendCommand({ tabId }, 'Page.createIsolatedWorld',
+      { frameId: top.id, worldName: PIN_WORLD + randomHex(8), grantUniveralAccess: false });
+    ownSet(ownCtx, tabId).add(executionContextId);
+    w = { loaderId: top.loaderId, ctx: executionContextId };
+    pinWorlds.set(tabId, w);
+  }
+  return w.ctx;
+}
+
+// framesIn lists the ids of the frames whose owner elements are in node's
+// subtree, closed shadow trees included (DOM.describeNode pierces them).
+function framesIn(node, out = []) {
+  if (!node) return out;
+  if (node.frameId && node.nodeName && OWNER.test(node.nodeName)) out.push(node.frameId);
+  for (const c of node.children || []) framesIn(c, out);
+  for (const c of node.shadowRoots || []) framesIn(c, out);
+  if (node.contentDocument) framesIn(node.contentDocument, out);
+  return out;
+}
+
+const KEY_PARAMS = ['type', 'modifiers', 'timestamp', 'text', 'unmodifiedText', 'keyIdentifier', 'code', 'key',
+  'windowsVirtualKeyCode', 'nativeVirtualKeyCode', 'autoRepeat', 'isKeypad', 'isSystemKey', 'location', 'commands'];
+const BUTTONS = { left: 1, right: 2, middle: 4 };
+
+// okoInput runs one of the Oko.* methods on tabId's page (see OKO_METHODS).
+// Oko.click and Oko.hover take {backendNodeId, button, clickCount, at: [fx,
+// fy]}; Oko.insertText {text, backendNodeId?}; Oko.key the parameters of
+// Input.dispatchKeyEvent and backendNodeId?. With a backendNodeId, keys and
+// text go only while that element holds focus; without, only while no frame
+// does.
+async function okoInput(tabId, method, params, v) {
+  if (method === 'Oko.bound') return { bound: !v.own, pin: v.pin || '' };
+  const send = (meth, p) => chrome.debugger.sendCommand({ tabId }, meth, p);
+  const site = v.own ? 'oko' : v.pin ? 'the tab was handed to oko on ' + v.pin + ' and is bound to it' : 'the tab was handed to oko';
+  const refusal = (why) => new Error(why + '; ' + site + ', so oko clicks and types only into the page itself, not into any frame');
+  const group = PIN_WORLD + randomHex(6);
+  try {
+    return await okoSend(tabId, method, params, v, send, refusal, group);
+  } finally {
+    send('Runtime.releaseObjectGroup', { objectGroup: group }).catch(() => {});
+  }
+}
+
+async function okoSend(tabId, method, params, v, send, refusal, group) {
+  let point = null, recheck = null;
+  try {
+    const { frameTree } = await send('Page.getFrameTree', {});
+    const top = frameTree.frame;
+    const node = params.backendNodeId !== undefined ? Number(params.backendNodeId) : null;
+    const mouse = method === 'Oko.click' || method === 'Oko.hover';
+    if (mouse && node === null) throw refused(refusal, 'no element named');
+    for (let i = 0; ; i++) {
+      try {
+        const ctx = await pinWorld(tabId, top, i > 0);
+        let el = null;
+        if (node !== null) {
+          const { object } = await send('DOM.resolveNode', { backendNodeId: node, executionContextId: ctx, objectGroup: group });
+          el = object.objectId;
+        }
+        if (mouse) {
+          point = await clickPoint(send, el, params.at, refusal);
+          recheck = () => hitCheck(send, top, ctx, el, point, group, refusal);
+          await recheck();
+        } else await focusCheck(send, ctx, el, group, refusal);
+        break;
+      } catch (e) {
+        if (e.refused || i) throw e;
+        // The world went with its document: make a new one, once.
+      }
+    }
+  } catch (e) {
+    if (e.refused) throw e;
+    throw refusal('oko could not check where this input goes (' + String(e && e.message || e) + ')');
+  }
+  if (controlled.get(tabId) !== v) throw new Error('tab is not handed to oko (any more)');
+  if (method === 'Oko.insertText') {
+    await send('Input.insertText', { text: String(params.text ?? '') });
+    return {};
+  }
+  if (method === 'Oko.key') {
+    const ev = {};
+    for (const k of KEY_PARAMS) if (params[k] !== undefined) ev[k] = params[k];
+    await send('Input.dispatchKeyEvent', ev);
+    return {};
+  }
+  const [x, y] = point;
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  if (method === 'Oko.hover') return { x, y };
+  const button = BUTTONS[params.button] ? params.button : 'left';
+  const count = Math.min(3, Math.max(1, Math.floor(Number(params.clickCount) || 1)));
+  for (let i = 1; i <= count; i++) {
+    // The page saw the move (and any press before): it may have put a frame
+    // under the point since. Check again right before each press.
+    try {
+      await recheck();
+    } catch (e) {
+      if (e.refused) throw e;
+      throw refusal('oko could not check where this input goes (' + String(e && e.message || e) + ')');
+    }
+    if (controlled.get(tabId) !== v) throw new Error('tab is not handed to oko (any more)');
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons: BUTTONS[button], clickCount: i });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: i });
+  }
+  return { x, y };
+}
+
+function refused(make, why) {
+  const e = make(WHY[why] || why);
+  e.refused = true;
+  return e;
+}
+
+// clickPoint scrolls the element into view and returns the viewport point to
+// click, from the check's world.
+async function clickPoint(send, el, at, refusal) {
+  await send('DOM.scrollIntoViewIfNeeded', { objectId: el });
+  const fr = Array.isArray(at) && at.length === 2 && at.every((n) => Number.isFinite(n)) ? at : [null, null];
+  const r = await send('Runtime.callFunctionOn', { objectId: el, functionDeclaration: POINT_JS, arguments: [{ value: fr[0] }, { value: fr[1] }], returnByValue: true });
+  if (r.exceptionDetails) throw new Error('the check failed');
+  const p = r.result.value;
+  if (!Array.isArray(p)) throw refused(refusal, String(p));
+  return p;
+}
+
+// hitCheck throws unless a click at point reaches el: Chrome's own hit test
+// and the check's world must both find el (or something inside it) there,
+// and no frame.
+async function hitCheck(send, top, ctx, el, [x, y], group, refusal) {
+  const make = (why) => refused(refusal, why);
+  // Chrome's hit test, in document coordinates: the scroll comes from the
+  // layout viewport, which no page script can fake. It passes through
+  // pointer-events:none as real input does, and sees into closed shadow
+  // roots. A pinch-zoomed page maps points differently: refused.
+  const { cssLayoutViewport: lv, cssVisualViewport: vv } = await send('Page.getLayoutMetrics', {});
+  if (!lv || !vv || Math.abs((vv.scale ?? 1) - 1) > 1e-3) throw make('the page is pinch-zoomed (zoom it back to 100%)');
+  let loc = null;
+  try {
+    loc = await send('DOM.getNodeForLocation', { x: x + Math.round(lv.pageX), y: y + Math.round(lv.pageY), includeUserAgentShadowDOM: false, ignorePointerEventsNone: false });
+  } catch (e) {
+    if (!/no node/i.test(String(e && e.message || e))) throw e;
+    throw make('outside');
+  }
+  if (loc.frameId && loc.frameId !== top.id) throw make('over-frame');
+  const { object } = await send('DOM.resolveNode', { backendNodeId: loc.backendNodeId, executionContextId: ctx, objectGroup: group });
+  const h = await send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: HIT_JS, arguments: [{ objectId: el }], returnByValue: true });
+  if (h.exceptionDetails) throw new Error('the hit check failed');
+  if (h.result.value !== '') throw make(String(h.result.value));
+  // The world's own view must agree.
+  const w = await send('Runtime.callFunctionOn', { objectId: el, functionDeclaration: AT_JS, arguments: [{ value: x }, { value: y }], returnByValue: true });
+  if (w.exceptionDetails) throw new Error('the check failed');
+  if (w.result.value !== '') throw make(String(w.result.value));
+}
+
+// focusCheck throws unless keys and text would reach the page itself: no
+// frame holds focus (one in a closed shadow tree counts when the focused
+// element hosts it), and with el, el holds it.
+async function focusCheck(send, ctx, el, group, refusal) {
+  const make = (why) => refused(refusal, why);
+  const r = el
+    ? await send('Runtime.callFunctionOn', { objectId: el, functionDeclaration: FOCUS_JS, arguments: [{ objectId: el }], objectGroup: group })
+    : await send('Runtime.evaluate', { expression: '(' + FOCUS_JS + ')(null)', contextId: ctx, objectGroup: group });
+  if (r.exceptionDetails) throw new Error('the focus check failed');
+  if (r.result.type === 'string') throw make(r.result.value);
+  if (!r.result.objectId) return;
+  const { node } = await send('DOM.describeNode', { objectId: r.result.objectId, depth: 1, pierce: true });
+  if (node.frameId && OWNER.test(node.nodeName)) throw make('focus-frame');
+  // A closed shadow tree hides where in it focus is: a frame anywhere in
+  // it counts.
+  for (const s of node.shadowRoots || []) {
+    if (s.shadowRootType !== 'closed') continue;
+    const inner = await send('DOM.describeNode', { backendNodeId: s.backendNodeId, depth: -1, pierce: true });
+    if (framesIn(inner.node).length) throw make('focus-frame');
+  }
+}
+
+// navigateDenied explains why a tab may not be sent to url, or returns ''.
+function navigateDenied(v, url) {
+  const host = hostOf(url);
+  if (!v || v.own || !v.pin || !host || host === v.pin) return '';
+  return 'this tab was handed to oko on ' + v.pin + ' and is bound to it; hand over a tab on ' + host +
+    ' (or let oko open its own tabs) to drive that site';
+}
+
 export async function giveTab(tabId, own = false) {
   await load();
   if (controlled.has(tabId)) return;
@@ -146,7 +554,7 @@ export async function giveTab(tabId, own = false) {
   } catch (e) {
     throw attachError(e);
   }
-  controlled.set(tabId, { own });
+  controlled.set(tabId, { own, pin: own ? '' : hostOf(tab.url || tab.pendingUrl || '') });
   lastRelease.delete(tabId);
   await save();
   paintTab(tabId);
@@ -155,10 +563,24 @@ export async function giveTab(tabId, own = false) {
 
 export async function releaseTab(tabId, reason = 'taken back in the popup') {
   await load();
-  if (!controlled.has(tabId)) return;
+  await letGo(tabId, reason);
+}
+
+// letGo stops holding tabId before it returns (nothing awaits before the
+// maps change, so no later event or command of the tab gets through), then
+// detaches. Callers have load()ed.
+function letGo(tabId, reason) {
+  if (!controlled.has(tabId)) return Promise.resolve();
   controlled.delete(tabId);
   children.delete(tabId);
+  pinWorlds.delete(tabId);
+  ownCtx.delete(tabId);
+  ownUnique.delete(tabId);
   lastRelease.set(tabId, reason);
+  return detachTab(tabId);
+}
+
+async function detachTab(tabId) {
   // Detach first: a failed storage write must not leave the debugger on a tab
   // oko no longer tracks. A stale stored entry is harmless, since load() keeps
   // only tabs that are still attached.
@@ -197,7 +619,7 @@ async function tabList() {
   for (const [tabId, v] of controlled) {
     try {
       const t = await chrome.tabs.get(tabId);
-      out.push({ tabId, targetId: ids.get(tabId) || '', url: t.url || t.pendingUrl || '', title: t.title || '', own: !!v.own });
+      out.push({ tabId, targetId: ids.get(tabId) || '', url: t.url || t.pendingUrl || '', title: t.title || '', own: !!v.own, pin: v.own ? '' : v.pin || '' });
     } catch { /* closing */ }
   }
   return out;
@@ -499,8 +921,22 @@ async function reply(m) {
 
 // denied explains why the bridge may not run method on a tab, or returns ''.
 // The bridge applies the same policy; this is the extension's own check.
-function denied(tabId, sessionId, method, params) {
-  if (sessionId && !children.get(tabId)?.has(sessionId)) return 'not a frame of this tab';
+function denied(tabId, sessionId, method, params, v) {
+  if (!sessionId) {
+    const own = ownWorldDenied(tabId, params, v);
+    if (own) return own;
+  }
+  if (method.startsWith('Input.') && v && !v.own) {
+    return method + ': a tab handed over to oko takes no raw input' + (v.pin ? ' (it is bound to ' + v.pin + ')' : '') +
+      '; oko\'s own click, hover, type, fill and press send it through the extension, which checks that it reaches the page itself and no frame';
+  }
+  if (sessionId) {
+    if (OKO_METHODS.has(method)) return method + ': only on the tab\'s own page';
+    const f = children.get(tabId)?.get(sessionId);
+    if (!f) return 'not a frame of this tab';
+    const off = frameOffPin(v, f.url);
+    if (off) return off;
+  }
   if (BRIDGE_METHODS.has(method)) {
     if (method === 'Target.setAutoAttach') {
       const keys = Object.keys(params).sort().join(',');
@@ -511,10 +947,18 @@ function denied(tabId, sessionId, method, params) {
     return '';
   }
   if (!CLIENT_METHODS.has(method)) return method + ': not allowed through the oko extension';
+  if (method === 'Emulation.setDeviceMetricsOverride' && v && !v.own) {
+    // A scaled or shifted view maps input points differently from what the
+    // input check sees.
+    const extra = Object.keys(params).filter((k) => !['width', 'height', 'deviceScaleFactor', 'mobile'].includes(k) && !(k === 'scale' && params.scale === 1));
+    if (extra.length) return 'Emulation.setDeviceMetricsOverride: ' + extra.join(', ') + ' is not relayed to a tab handed over to oko (width, height, deviceScaleFactor and mobile are)';
+  }
   if (method === 'Page.navigate') {
     const url = String(params.url || '');
     if (restricted(url)) return restricted(url);
     if (url !== 'about:blank' && !/^https?:\/\//i.test(url)) return 'only http(s) and about:blank can be opened through the extension';
+    const off = navigateDenied(v, url);
+    if (off) return off;
   }
   return '';
 }
@@ -527,8 +971,21 @@ async function op(m) {
   switch (m.op) {
     case 'cdp': {
       mine(m.tabId);
-      const why = denied(m.tabId, m.sessionId, m.method, m.params || {});
+      // The page may have moved on since the last command (a link, a
+      // redirect, script): check the site it shows now, not the one it was
+      // handed over on.
+      const v = controlled.get(m.tabId);
+      const now = await chrome.tabs.get(m.tabId);
+      const left = leftPin(v, now.url || '');
+      if (left) {
+        await releaseTab(m.tabId, left);
+        throw new Error('oko let go of this tab: ' + left + '. Hand it over again to drive that site');
+      }
+      // Let go of while the page was looked up (see letGo).
+      if (controlled.get(m.tabId) !== v) throw new Error('tab is not handed to oko (any more)');
+      const why = denied(m.tabId, m.sessionId, m.method, m.params || {}, v);
       if (why) throw new Error(why);
+      if (OKO_METHODS.has(m.method)) return okoInput(m.tabId, m.method, m.params || {}, v);
       const target = m.sessionId ? { tabId: m.tabId, sessionId: m.sessionId } : { tabId: m.tabId };
       return chrome.debugger.sendCommand(target, m.method, m.params || {});
     }
@@ -590,14 +1047,35 @@ export async function state() {
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (source.tabId === undefined || !controlled.has(source.tabId)) return;
-  if (!source.sessionId && method === 'Target.attachedToTarget' && params?.sessionId) {
-    if (!children.has(source.tabId)) children.set(source.tabId, new Set());
-    children.get(source.tabId).add(params.sessionId);
+  const tabId = source.tabId;
+  const top = method === 'Page.frameNavigated' && params?.frame && !params.frame.parentId;
+  if (!source.sessionId) {
+    if (method === 'Target.attachedToTarget' && params?.sessionId) {
+      if (!children.has(tabId)) children.set(tabId, new Map());
+      children.get(tabId).set(params.sessionId, { targetId: params.targetInfo?.targetId || '', url: params.targetInfo?.url || '' });
+    } else if (method === 'Target.detachedFromTarget' && params?.sessionId) {
+      children.get(tabId)?.delete(params.sessionId);
+    } else if (method === 'Target.targetInfoChanged' && params?.targetInfo?.targetId) {
+      for (const f of children.get(tabId)?.values() || []) {
+        if (f.targetId === params.targetInfo.targetId) f.url = params.targetInfo.url || '';
+      }
+    } else if (top) {
+      // The tab's page moved to another site: let go of it now, before this
+      // event or any after it reaches oko (tabs.onUpdated comes later).
+      const left = leftPin(controlled.get(tabId), params.frame.url || '');
+      if (left) {
+        letGo(tabId, left);
+        return;
+      }
+    }
+  } else if (top) {
+    const f = children.get(tabId)?.get(source.sessionId);
+    if (f) f.url = params.frame.url || '';
   }
-  if (!source.sessionId && method === 'Target.detachedFromTarget' && params?.sessionId) {
-    children.get(source.tabId)?.delete(params.sessionId);
-  }
-  send({ ev: 'cdp', tabId: source.tabId, sessionId: source.sessionId || '', method, params: params || {} });
+  if (!source.sessionId && ownWorldEvent(tabId, method, params)) return;
+  const clean = scrubEvent(method, params || {});
+  if (!clean) return;
+  send({ ev: 'cdp', tabId, sessionId: source.sessionId || '', method, params: clean });
 });
 
 chrome.debugger.onDetach.addListener((source, reason) => {
@@ -624,6 +1102,11 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (!controlled.has(tabId)) return;
   if (change.url && restricted(change.url)) {
     releaseTab(tabId, 'navigated to a page oko may not drive');
+    return;
+  }
+  const left = change.url ? leftPin(controlled.get(tabId), change.url) : '';
+  if (left) {
+    releaseTab(tabId, left);
     return;
   }
   if (change.url || change.title || change.status === 'complete') {

@@ -159,7 +159,7 @@ func recordStart(s *session) error {
 	}
 	c := exec.Command(self, "_record", "--profile", s.prof.Name, tab, dir, strconv.Itoa(recWidth))
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	logf, _ := os.Create(filepath.Join(dir, "recorder.log"))
+	logf, _ := createPrivate(filepath.Join(dir, "recorder.log"))
 	c.Stdout, c.Stderr = logf, logf
 	if err := c.Start(); err != nil {
 		return err
@@ -411,15 +411,23 @@ func encodeRecording(dir, out string, fps int) (int, time.Duration, error) {
 	return len(fr), total, encodeGoGIF(fr, durs, out)
 }
 
-func encodeFFmpeg(dir string, fr []frame, durs []time.Duration, out string, fps int) error {
-	var list bytes.Buffer
+// concatList is the ffmpeg concat demuxer's input: one quoted path and
+// duration per frame. A single quote inside a path is closed, escaped and
+// reopened (quote, backslash, quote, quote).
+func concatList(fr []frame, durs []time.Duration) string {
+	quote := func(p string) string { return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'" }
+	var list strings.Builder
 	for i, f := range fr {
-		fmt.Fprintf(&list, "file '%s'\nduration %.3f\n", f.path, durs[i].Seconds())
+		fmt.Fprintf(&list, "file %s\nduration %.3f\n", quote(f.path), durs[i].Seconds())
 	}
 	// concat demuxer needs the last file repeated for its duration to apply
-	fmt.Fprintf(&list, "file '%s'\n", fr[len(fr)-1].path)
+	fmt.Fprintf(&list, "file %s\n", quote(fr[len(fr)-1].path))
+	return list.String()
+}
+
+func encodeFFmpeg(dir string, fr []frame, durs []time.Duration, out string, fps int) error {
 	listPath := filepath.Join(dir, "frames.txt")
-	if err := os.WriteFile(listPath, list.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(listPath, []byte(concatList(fr, durs)), 0o600); err != nil {
 		return err
 	}
 	scale := fmt.Sprintf("fps=%d,scale=%d:-2:flags=lanczos", fps, recWidth)
@@ -519,7 +527,7 @@ func encodeGoGIF(fr []frame, durs []time.Duration, out string) error {
 		g.Image = append(g.Image, pal)
 		g.Delay = append(g.Delay, int(durs[i]/(10*time.Millisecond)))
 	}
-	fo, err := os.Create(out)
+	fo, err := createPrivate(out)
 	if err != nil {
 		return err
 	}

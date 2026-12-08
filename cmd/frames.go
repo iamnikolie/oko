@@ -2,10 +2,13 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/cdp"
 	"github.com/go-rod/rod/lib/proto"
 	"github.com/iamnikolie/oko/internal/chrome"
 )
@@ -39,6 +42,8 @@ const framesJS = `function () {
 type frameInfo struct {
 	Title  string `json:"title"`
 	Origin string `json:"origin"`
+	// Why is the bridge's reason for not driving the frame, when it refused.
+	Why string `json:"-"`
 }
 
 func crossFrames(p *rod.Page) ([]frameInfo, error) {
@@ -104,6 +109,12 @@ func frameSnapshots(p *rod.Page, o snapOpts) ([]frameInfo, []*snapResult) {
 	for i := range fs {
 		fp, _, err := framePage(p, i+1)
 		if err != nil {
+			// A tab handed over through the extension is bound to its site,
+			// frames included: say so rather than "could not read".
+			var ce *cdp.Error
+			if errors.As(err, &ce) && strings.Contains(ce.Message, "bound to it") {
+				fs[i].Why = ce.Message
+			}
 			out = append(out, nil)
 			continue
 		}

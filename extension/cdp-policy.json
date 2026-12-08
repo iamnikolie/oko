@@ -1,5 +1,5 @@
 {
-  "comment": "CDP methods the oko bridge may relay to a handed-over tab. Both sides enforce it: the bridge for its clients, the extension for the bridge. 'client' is what oko commands may call; 'bridge' is what the bridge itself sends (frame auto-attach, undo, idle clean-up). Anything else - cookies, Storage, Target, Browser, Tracing, IO, Fetch, SystemInfo - is refused. Page.navigate is further limited to http(s) and about:blank.",
+  "comment": "CDP methods the oko bridge may relay to a handed-over tab. Both sides enforce it: the bridge for its clients, the extension for the bridge. 'client' is what oko commands may call; 'bridge' is what the bridge itself sends (frame auto-attach, undo, idle clean-up). Anything else - cookie methods, Storage, Target, Browser, Tracing, IO, Fetch, SystemInfo - is refused. Page.navigate is further limited to http(s) and about:blank, and to the site a handed-over tab is bound to. A handed-over tab takes no Input.* method: the extension itself sends the input of the Oko.* methods, oko's click, hover, type, fill and press, after checking that it reaches the page and no frame (extension/background.js, okoInput). This does not hide the page from oko: Runtime.evaluate reads what the page's script can (non-HttpOnly cookies, storage); Network events are relayed without Cookie/Set-Cookie/Authorization headers and *ExtraInfo events (scrub.js, internal/bridge/scrub.go).",
   "client": [
     "DOM.describeNode", "DOM.disable", "DOM.discardSearchResults", "DOM.enable", "DOM.focus", "DOM.getBoxModel",
     "DOM.getContentQuads", "DOM.getDocument", "DOM.getNodeForLocation", "DOM.getOuterHTML", "DOM.getSearchResults",
@@ -10,6 +10,7 @@
     "Input.dispatchKeyEvent", "Input.dispatchMouseEvent", "Input.insertText",
     "Log.disable", "Log.enable",
     "Network.disable", "Network.enable", "Network.getResponseBody",
+    "Oko.bound", "Oko.click", "Oko.hover", "Oko.insertText", "Oko.key",
     "Page.addScriptToEvaluateOnNewDocument", "Page.captureScreenshot", "Page.createIsolatedWorld", "Page.disable",
     "Page.enable", "Page.getFrameTree", "Page.getLayoutMetrics", "Page.getNavigationHistory", "Page.getResourceContent",
     "Page.getResourceTree", "Page.handleJavaScriptDialog", "Page.navigate", "Page.navigateToHistoryEntry", "Page.reload",

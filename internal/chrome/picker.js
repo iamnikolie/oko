@@ -83,6 +83,7 @@
       popTa.addEventListener(ev, (e) => e.stopPropagation());
     }
     popTa.addEventListener('keydown', (e) => {
+      if (!e.isTrusted) return;
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); commit(); }
       else if (e.key === 'Escape') { e.preventDefault(); closePop(); }
     });
@@ -357,7 +358,11 @@
 
   // ---- input (capture phase on window: we see events before the page)
 
+  // Listeners of every world see events a page dispatches itself, so only
+  // trusted ones (the user's own input) may toggle pick mode, open the note
+  // or commit it.
   addEventListener('keydown', (e) => {
+    if (!e.isTrusted) return;
     if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyP') {
       e.preventDefault(); e.stopImmediatePropagation();
       if (pending) closePop();
@@ -382,7 +387,7 @@
   const fromUs = (e) => host && e.composedPath && e.composedPath().includes(host);
   for (const ev of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu']) {
     addEventListener(ev, (e) => {
-      if (fromUs(e)) return;
+      if (!e.isTrusted || fromUs(e)) return;
       const altPick = e.altKey && e.button === 0 && !e.ctrlKey && !e.metaKey;
       if (!(mode || pending || altPick)) return;
       e.preventDefault(); e.stopImmediatePropagation();

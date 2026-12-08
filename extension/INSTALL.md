@@ -138,7 +138,8 @@ link to the bridge, `chrome.debugger` per handed-over tab, toolbar icon),
 `protocol.js` (HMAC/ECDH/channel), `cdp-policy.json` (the CDP allow-list, also
 read by the bridge), `build.js` (`'source'` in the checkout; oko writes the
 build hash there, so an extension loaded from the checkout never reloads
-itself), `popup.*`, `restricted.js`, `icons/`. `embed.go` embeds
+itself), `popup.*`, `restricted.js`, `scrub.js` (credentials out of relayed
+Network events), `icons/`. `embed.go` embeds
 these files in the oko binary; the bridge side is `internal/bridge`, the CLI
 side `cmd/ext.go`.
 
@@ -194,6 +195,29 @@ server with a stub `chrome` object (`chrome.runtime.sendMessage` resolving to
   way, after the bridge proved it first, and get a short-lived ticket; the
   secret itself is never sent.
 - Only the CDP methods page commands need reach a tab (`cdp-policy.json`,
-  checked by the bridge and again by the extension): no cookies, no storage,
-  no other tabs, no browser-level calls, no downloads; navigation only to
-  http(s) and about:blank.
+  checked by the bridge and again by the extension): no cookie or storage
+  methods, no other tabs, no browser-level calls, no downloads; navigation
+  only to http(s) and about:blank, and only on the site the tab was handed
+  over on (the extension lets go of a tab whose page goes to another site).
+  Commands on a frame of the tab (a child session) run only while that frame
+  shows the tab's site; a frame of another site is refused. A handed-over tab
+  takes no raw `Input.*`: oko's click, hover, type, fill and press come as
+  `Oko.*` methods naming an element (a backend node id). The extension
+  resolves it in an isolated world of random name in the tab's top document,
+  refuses an element in any frame, and sends the input itself: a click at a
+  point the world (`elementFromPoint`) and Chrome's own hit test
+  (`DOM.getNodeForLocation` in document coordinates, scroll from
+  `Page.getLayoutMetrics`, passing through `pointer-events: none` as real
+  input does) both place on the element and on no frame, checked again right
+  before every press, keys and
+  text only while that element, or the page and no frame, holds focus (closed
+  shadow roots searched through `DOM.describeNode`). oko commands cannot reach
+  the world: its name prefix (`worldName`, `objectGroup`), its context ids,
+  any `uniqueContextId` and object ids of its contexts are refused, and its
+  `Runtime` events are dropped. Emulation that scales or shifts the view is
+  refused on such a tab, and a pinch-zoomed page is not clicked. Tabs oko
+  opened itself take raw input as before.
+- Network events reach oko without Cookie, Set-Cookie and Authorization
+  headers, and without the *ExtraInfo events that carry raw cookies
+  (`scrub.js`, again in the bridge). Script in the page (`eval`) still reads
+  what the page itself can.

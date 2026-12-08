@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
-	"path/filepath"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -102,6 +102,7 @@ func describe(el *rod.Element) string {
 // snapshot of the resulting page.
 func act(fn func(s *session, p *rod.Page) (string, error)) error {
 	return run(func(s *session) error {
+		s.writes = true
 		p, err := s.page()
 		if err != nil {
 			return err
@@ -264,6 +265,15 @@ var clickCmd = &cobra.Command{
 			if err != nil {
 				return "", err
 			}
+			if s.bound(p) {
+				if err := el.WaitEnabled(); err != nil {
+					return "", err
+				}
+				if err := boundClick(p, el, btn, n, at); err != nil {
+					return "", err
+				}
+				return "clicked " + d + atNote(at), nil
+			}
 			if at != nil {
 				x, y, w, h, err := elementBox(el)
 				if err != nil {
@@ -299,6 +309,12 @@ var hoverCmd = &cobra.Command{
 			pt, err := interactable(el)
 			if err != nil {
 				return "", err
+			}
+			if s.bound(p) {
+				if err := boundHover(p, el); err != nil {
+					return "", err
+				}
+				return "hovered " + describe(el), nil
 			}
 			if err := el.Page().Mouse.MoveTo(*pt); err != nil {
 				return "", err
@@ -416,14 +432,14 @@ func fill(s *session, p *rod.Page, el *rod.Element, value string) (string, error
 			return "", err
 		}
 		if value != "" && s.human() {
-			if err := humanType(p, value); err != nil {
+			if err := s.humanType(p, el, value); err != nil {
 				return "", err
 			}
 		} else if value == "" {
-			if err := p.KeyActions().Type(input.Backspace).Do(); err != nil {
+			if err := s.pressKeys(p, el, nil, []input.Key{input.Backspace}); err != nil {
 				return "", err
 			}
-		} else if err := p.InsertText(value); err != nil {
+		} else if err := s.insertText(p, el, value); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("filled %s = %q", d, trunc(value, 60)), nil
@@ -456,8 +472,10 @@ var typeCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return act(func(s *session, p *rod.Page) (string, error) {
+			var el *rod.Element
 			if typeInto != "" {
-				el, err := element(p, typeInto)
+				var err error
+				el, err = element(p, typeInto)
 				if err != nil {
 					return "", err
 				}
@@ -467,15 +485,15 @@ var typeCmd = &cobra.Command{
 				}
 			}
 			if s.human() {
-				if err := humanType(p, args[0]); err != nil {
+				if err := s.humanType(p, el, args[0]); err != nil {
 					return "", err
 				}
-			} else if err := p.InsertText(args[0]); err != nil {
+			} else if err := s.insertText(p, el, args[0]); err != nil {
 				return "", err
 			}
 			msg := fmt.Sprintf("typed %q", trunc(args[0], 60))
 			if typeSubmit {
-				if err := p.KeyActions().Type(input.Enter).Do(); err != nil {
+				if err := s.pressKeys(p, el, nil, []input.Key{input.Enter}); err != nil {
 					return "", err
 				}
 				msg += " + Enter"
@@ -552,15 +570,7 @@ var pressCmd = &cobra.Command{
 		}
 		return act(func(s *session, p *rod.Page) (string, error) {
 			for _, c := range combos {
-				ka := p.KeyActions()
-				if len(c.mods) > 0 {
-					ka = ka.Press(c.mods...)
-				}
-				ka = ka.Type(c.keys...)
-				if len(c.mods) > 0 {
-					ka = ka.Release(c.mods...)
-				}
-				if err := ka.Do(); err != nil {
+				if err := s.pressKeys(p, nil, c.mods, c.keys); err != nil {
 					return "", err
 				}
 			}
@@ -632,12 +642,13 @@ var uploadCmd = &cobra.Command{
 	Args:  cobra.MinimumNArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var files []string
+		home, _ := os.UserHomeDir()
 		for _, f := range args[1:] {
-			abs, err := filepath.Abs(f)
+			real, err := checkUpload(f, uploadRoots(home), home)
 			if err != nil {
 				return err
 			}
-			files = append(files, abs)
+			files = append(files, real)
 		}
 		return act(func(s *session, p *rod.Page) (string, error) {
 			el, err := element(p, args[0])
