@@ -111,6 +111,8 @@ type Server struct {
 	// admission never miss each other.
 	attached int
 	draining bool
+	// extWaiting counts /ext connections still in their handshake.
+	extWaiting int
 	// exit ends the process after a stop or replacement (tests swap it).
 	exit func()
 }

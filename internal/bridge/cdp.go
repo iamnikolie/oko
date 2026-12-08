@@ -288,6 +288,19 @@ func randomID() string {
 	return s
 }
 
+// attachedTo reports whether client c holds a session on tab tabID: only
+// such a client may use the real session id of one of that tab's frames.
+func (s *hub) attachedTo(c *cdpClient, tabID int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, vs := range s.sessions {
+		if vs.client == c && vs.tabID == tabID {
+			return true
+		}
+	}
+	return false
+}
+
 // tabPin is the site a handed-over tab is bound to ("" when none: oko's own
 // tab, or a blank tab not yet on a site).
 func (s *hub) tabPin(tabID int) string {
@@ -348,7 +361,7 @@ func (s *hub) sessionCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
 	switch {
 	case vs != nil && vs.client == c:
 		er.TabID, er.SessionID = vs.tabID, vs.child
-	case isChild:
+	case isChild && s.attachedTo(c, childTab):
 		er.TabID, er.SessionID = childTab, req.SessionID
 	default:
 		return nil, &cdpError{Code: -32001, Message: "Session with given id not found."}

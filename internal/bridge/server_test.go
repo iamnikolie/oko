@@ -507,6 +507,33 @@ func TestExtensionAuth(t *testing.T) {
 	}
 }
 
+// TestExtWaitingCap: connections that never authenticate cannot pile up on
+// /ext; once they go, the next one is heard again.
+func TestExtWaitingCap(t *testing.T) {
+	b := newTestBridge(t)
+	var idle []*websocket.Conn
+	for i := 0; i < maxExtWaiting; i++ {
+		cfg, _ := websocket.NewConfig("ws://"+b.url("/ext"), "https://page.example")
+		ws, err := websocket.DialConfig(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		idle = append(idle, ws)
+	}
+	waitUntil(t, func() bool { b.srv.mu.Lock(); defer b.srv.mu.Unlock(); return b.srv.extWaiting == maxExtWaiting })
+	hello := map[string]string{"type": "hello", "nonce": strings.Repeat("a", 32)}
+	if _, r := dialExt(t, b, testOrigin, hello); r["type"] != "refused" || !strings.Contains(r["reason"], "too many") {
+		t.Fatalf("over the cap: %v", r)
+	}
+	for _, ws := range idle {
+		_ = ws.Close()
+	}
+	waitUntil(t, func() bool { b.srv.mu.Lock(); defer b.srv.mu.Unlock(); return b.srv.extWaiting == 0 })
+	if _, r := dialExt(t, b, testOrigin, hello); strings.Contains(r["reason"], "too many") {
+		t.Fatalf("after the idle ones left: %v", r)
+	}
+}
+
 func TestRelay(t *testing.T) {
 	b := newTestBridge(t)
 	e := paired(t, b)
@@ -671,5 +698,13 @@ func TestFrameTarget(t *testing.T) {
 	_ = e.send(map[string]interface{}{"ev": "cdp", "tabId": 7, "sessionId": "CHILD1", "method": "Runtime.consoleAPICalled", "params": map[string]string{}})
 	if ev := c.next(t, "Runtime.consoleAPICalled"); ev.SessionID != sid {
 		t.Fatalf("frame event under %q, want %q", ev.SessionID, sid)
+	}
+	// A frame's own session id works only for a command attached to its tab.
+	if _, err := c.call(t, "CHILD1", "Runtime.evaluate", map[string]string{"expression": "2"}); err != nil {
+		t.Fatalf("frame session from the attached command: %v", err)
+	}
+	other := dialCDP(t, b)
+	if _, err := other.call(t, "CHILD1", "Runtime.evaluate", map[string]string{"expression": "3"}); err == nil {
+		t.Fatal("a command never attached to the tab drove its frame")
 	}
 }
