@@ -112,7 +112,7 @@ func sessionKey() string {
 func init() {
 	pf := rootCmd.PersistentFlags()
 	pf.StringVarP(&profileName, "profile", "p", envOr("OKO_PROFILE", "default"), "browser profile (own Chrome, logins and port) [$OKO_PROFILE]")
-	pf.StringVarP(&tabFlag, "tab", "t", os.Getenv("OKO_TAB"), "tab id prefix to act on instead of the current tab [$OKO_TAB]")
+	pf.StringVarP(&tabFlag, "tab", "t", os.Getenv("OKO_TAB"), "tab id prefix (at least 4 characters) to act on instead of the current tab [$OKO_TAB]")
 	pf.StringVar(&sessionFlag, "session", os.Getenv("OKO_SESSION"), "caller identity owning a current tab; default $CURSOR_CONVERSATION_ID, $CLAUDE_CODE_SESSION_ID or $CODEX_THREAD_ID, else shared 'default' [$OKO_SESSION]")
 	pf.BoolVar(&jsonOutput, "json", false, "JSON output")
 	pf.DurationVar(&timeout, "timeout", 20*time.Second, "overall command timeout")

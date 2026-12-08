@@ -166,8 +166,15 @@ func shortID(id proto.TargetTargetID) string {
 	return s
 }
 
+// minTabPrefix is the shortest tab id prefix matchTab takes: an empty one
+// (an unset variable in a script) or one character must not pick a tab.
+const minTabPrefix = 4
+
 func matchTab(ts []*proto.TargetTargetInfo, prefix string) (*proto.TargetTargetInfo, error) {
 	prefix = strings.ToLower(prefix)
+	if len(prefix) < minTabPrefix {
+		return nil, fmt.Errorf("tab id %q is too short: give at least %d characters (see 'oko tabs')", prefix, minTabPrefix)
+	}
 	var hit []*proto.TargetTargetInfo
 	for _, t := range ts {
 		if strings.HasPrefix(strings.ToLower(string(t.TargetID)), prefix) {

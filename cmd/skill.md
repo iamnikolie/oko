@@ -273,7 +273,8 @@ oko status | up [--headless] [--lang en-US] [--proxy URL] [--idle 30m|off] | dow
   run `snap` or `read` first (reading updates what you last saw), or pass
   `--force`. Same-origin moves only print the note.
 - `--tab <id>` / `$OKO_TAB` acts on a specific tab without changing your current
-  one (the origin check above applies to it as well). Sessions idle for 6 h
+  one (the origin check above applies to it as well). Tab ids are matched by
+  prefix of at least 4 characters, here and in `tab`, `close`, `revive`. Sessions idle for 6 h
   release their tabs.
 - Idle close: a browser no oko command has driven for 10 min closes by itself
   (with its watcher and relay); the next command starts it again with the same
