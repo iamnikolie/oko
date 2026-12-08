@@ -331,6 +331,23 @@ var (
 	lhOut    string
 )
 
+// lighthouseVersion is the one Lighthouse release oko runs. It gets the
+// browser's debugging port, cookies included, so it is never "latest".
+const lighthouseVersion = "12.6.1"
+
+// lighthouseCommand builds the npx call: a pinned release, started in dir (the
+// caller's checkout must not supply its own node_modules/.bin/lighthouse).
+func lighthouseCommand(url string, port int, base, dir string, mobile bool) *exec.Cmd {
+	largs := []string{"-y", "lighthouse@" + lighthouseVersion, url, fmt.Sprintf("--port=%d", port),
+		"--output=json", "--output=html", "--output-path=" + base, "--quiet"}
+	if !mobile {
+		largs = append(largs, "--preset=desktop")
+	}
+	c := exec.Command("npx", largs...)
+	c.Dir = dir
+	return c
+}
+
 var perfLighthouseCmd = &cobra.Command{
 	Use:   "lighthouse",
 	Short: "Run Lighthouse on the current URL in this browser (needs Node/npx)",
@@ -357,12 +374,7 @@ var perfLighthouseCmd = &cobra.Command{
 			}
 			defer os.RemoveAll(dir)
 			base := filepath.Join(dir, "report")
-			largs := []string{"-y", "lighthouse", info.URL, fmt.Sprintf("--port=%d", s.prof.State.Port),
-				"--output=json", "--output=html", "--output-path=" + base, "--quiet"}
-			if !lhMobile {
-				largs = append(largs, "--preset=desktop")
-			}
-			c := exec.Command("npx", largs...)
+			c := lighthouseCommand(info.URL, s.prof.State.Port, base, dir, lhMobile)
 			var errb bytes.Buffer
 			c.Stderr = &errb
 			if err := c.Run(); err != nil {
