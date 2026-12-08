@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -39,7 +40,8 @@ func ParseProxy(s string) (*url.URL, error) {
 	}
 	u, err := url.Parse(s)
 	if err != nil {
-		return nil, fmt.Errorf("bad proxy URL: %w", err)
+		// url.Parse quotes the whole URL, password included, in its error.
+		return nil, errors.New("bad proxy URL: cannot parse (check escaping of the password)")
 	}
 	switch u.Scheme {
 	case "http", "https", "socks5", "socks5h":
@@ -156,12 +158,31 @@ func ServeRelay(name string) error {
 	return err
 }
 
+// Limits that keep a stuck peer or a runaway page from holding the relay's
+// resources for good.
+const (
+	maxRelayConns = 256 // concurrent client connections served
+	dialTimeout   = 30 * time.Second
+	tlsTimeout    = 15 * time.Second
+	headerTimeout = 60 * time.Second
+	idleConnTime  = 90 * time.Second
+)
+
+// tunnelIdle closes a CONNECT tunnel that has moved no bytes either way for
+// this long.
+const tunnelIdle = 5 * time.Minute
+
 type relay struct {
 	name string
 	mu   sync.Mutex
 	raw  string
 	up   *url.URL // nil: direct
 	tr   *http.Transport
+	// lastNote is the last refusal logged, see noteOnce.
+	lastNote string
+	active   atomic.Int32  // connections being served
+	limit    int           // cap on active; 0 means maxRelayConns
+	idle     time.Duration // tunnel idle limit; 0 means tunnelIdle
 }
 
 // watch closes the listener once the profile's Chrome has been gone for a
@@ -182,44 +203,84 @@ func (r *relay) watch(ln net.Listener) {
 	}
 }
 
-// upstream returns the current upstream proxy (nil for direct) and the
-// transport for plain-HTTP requests through it.
-func (r *relay) upstream() (*url.URL, *http.Transport) {
+// errNoUpstream: the profile's state or proxy cannot be used. The relay
+// refuses connections then; going direct would browse from the real address.
+var errNoUpstream = errors.New("upstream proxy unavailable")
+
+// noteOnce logs msg unless it was the last thing logged, so a profile that
+// stays broken does not fill proxy.log with one line per connection.
+func (r *relay) noteOnce(msg string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lastNote != msg {
+		r.lastNote = msg
+		log.Print(msg)
+	}
+}
+
+// upstream returns the current upstream proxy (nil only when the profile's
+// proxy is explicitly empty: direct) and the transport for plain-HTTP
+// requests through it. It fails when the profile cannot be loaded or its
+// proxy cannot be parsed. The log lines never carry the proxy URL.
+func (r *relay) upstream() (*url.URL, *http.Transport, error) {
 	p, err := Load(r.name)
-	raw := ""
-	if err == nil {
-		raw = p.State.Proxy
+	if err != nil {
+		r.noteOnce("profile state unreadable, refusing connections: " + err.Error())
+		return nil, nil, errNoUpstream
+	}
+	raw := p.State.Proxy
+	var up *url.URL
+	if raw != "" {
+		if up, err = ParseProxy(raw); err != nil {
+			r.noteOnce("profile proxy invalid, refusing connections: " + err.Error())
+			return nil, nil, errNoUpstream
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.tr != nil && raw == r.raw {
-		return r.up, r.tr
+		r.lastNote = ""
+		return r.up, r.tr, nil
 	}
-	r.raw, r.up = raw, nil
-	if raw != "" {
-		if u, err := ParseProxy(raw); err == nil {
-			r.up = u
-		} else {
-			log.Printf("profile proxy invalid, going direct: %v", err)
-		}
-	}
+	r.raw, r.up = raw, up
 	if r.tr != nil {
 		r.tr.CloseIdleConnections()
 	}
-	r.tr = &http.Transport{Proxy: http.ProxyURL(r.up), ForceAttemptHTTP2: false, IdleConnTimeout: 60 * time.Second}
+	r.tr = &http.Transport{
+		Proxy:                 http.ProxyURL(r.up),
+		ForceAttemptHTTP2:     false,
+		DialContext:           (&net.Dialer{Timeout: dialTimeout}).DialContext,
+		TLSHandshakeTimeout:   tlsTimeout,
+		ResponseHeaderTimeout: headerTimeout,
+		IdleConnTimeout:       idleConnTime,
+	}
 	if r.up != nil {
 		log.Printf("upstream %s", RedactProxy(raw))
 	} else {
 		log.Printf("upstream direct")
 	}
-	return r.up, r.tr
+	r.lastNote = ""
+	return r.up, r.tr, nil
 }
 
 var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
 	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
 func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	up, tr := r.upstream()
+	limit := r.limit
+	if limit == 0 {
+		limit = maxRelayConns
+	}
+	defer r.active.Add(-1)
+	if int(r.active.Add(1)) > limit {
+		http.Error(w, "oko proxy relay: too many connections", http.StatusServiceUnavailable)
+		return
+	}
+	up, tr, err := r.upstream()
+	if err != nil {
+		http.Error(w, "oko proxy relay: upstream proxy unavailable (see proxy.log)", http.StatusBadGateway)
+		return
+	}
 	if req.Method == http.MethodConnect {
 		r.tunnel(w, req, up)
 		return
@@ -273,14 +334,44 @@ func (r *relay) tunnel(w http.ResponseWriter, req *http.Request, up *url.URL) {
 		return
 	}
 	_, _ = src.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+	idle := r.idle
+	if idle == 0 {
+		idle = tunnelIdle
+	}
+	both := [2]net.Conn{src, dst}
+	touch(both, idle)
 	go func() {
 		// Bytes the browser already sent past the CONNECT head sit in buf.
-		_, _ = io.Copy(dst, buf)
+		_, _ = io.Copy(dst, &idleReader{r: buf, conns: both, idle: idle})
 		closeWrite(dst)
 	}()
-	_, _ = io.Copy(src, rd)
+	_, _ = io.Copy(src, &idleReader{r: rd, conns: both, idle: idle})
 	src.Close()
 	dst.Close()
+}
+
+// touch pushes the idle deadline of both ends of a tunnel out by idle.
+func touch(conns [2]net.Conn, idle time.Duration) {
+	dl := time.Now().Add(idle)
+	for _, c := range conns {
+		_ = c.SetDeadline(dl)
+	}
+}
+
+// idleReader moves a tunnel's idle deadline on every byte read in either
+// direction, so a tunnel is cut only when both directions have been silent.
+type idleReader struct {
+	r     io.Reader
+	conns [2]net.Conn
+	idle  time.Duration
+}
+
+func (ir *idleReader) Read(p []byte) (int, error) {
+	n, err := ir.r.Read(p)
+	if n > 0 {
+		touch(ir.conns, ir.idle)
+	}
+	return n, err
 }
 
 func closeWrite(c net.Conn) {
