@@ -41,8 +41,9 @@ var (
 )
 
 var (
-	stdout io.Writer = os.Stdout
-	stderr io.Writer = os.Stderr
+	// Both go through stripCtl: a page must not repaint the agent's terminal.
+	stdout io.Writer = cleanWriter{os.Stdout}
+	stderr io.Writer = cleanWriter{os.Stderr}
 )
 
 var rootCmd = &cobra.Command{
