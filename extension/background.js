@@ -187,35 +187,45 @@ function frameOffPin(v, url) {
 // focus. A frame of another site there would be driven with the user's
 // session for that site, so inputDenied looks first.
 const INPUT_METHODS = new Set(['Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'Input.insertText']);
-const PIN_WORLD = 'oko-pin';
-const pinWorlds = new Map(); // tabId -> { loaderId, ctx }: the isolated world inputDenied looks from
+// Worlds the focus check makes carry this prefix and a random rest; a
+// client may neither make one of that name nor address one by its context
+// id (ownWorldDenied): the check must see the DOM as Chrome has it, not as an
+// oko command rewrote it.
+const PIN_WORLD = 'oko-pin-';
+const pinWorlds = new Map(); // tabId -> { loaderId, ctx }: the world the focus check looks from
+const ownCtx = new Map(); // tabId -> Set of execution context ids of those worlds
 
-// TARGET_JS runs in an isolated world (the page's script cannot change what
-// it sees): the element a click at (x, y) hits, or that holds focus when x is
-// undefined, followed through open shadow roots and same-origin frames.
-const TARGET_JS = `function (x, y) {
-  const pick = (root) => x === undefined ? root.activeElement : root.elementFromPoint(x, y);
+// FOCUS_JS runs in such a world (neither the page's script nor an oko
+// command can change what it sees): the element that holds focus, followed
+// through open shadow roots and same-origin frames, or null for the page.
+const FOCUS_JS = `function () {
   const owner = /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME)$/;
-  let root = document, e = pick(root);
+  let root = document, e = root.activeElement;
   for (;;) {
-    if (!e || (x === undefined && (e === root.body || e === root.documentElement))) return null;
-    if (e.shadowRoot) {
-      const inner = pick(e.shadowRoot);
-      if (inner && inner !== e) { e = inner; continue; }
-    }
+    if (!e || e === root.body || e === root.documentElement) return null;
+    if (e.shadowRoot && e.shadowRoot.activeElement) { e = e.shadowRoot.activeElement; continue; }
     if (!owner.test(e.nodeName)) return e;
     let doc = null;
     try { doc = e.contentDocument; } catch (_) {}
     if (!doc) return e;
-    if (x !== undefined) {
-      const r = e.getBoundingClientRect();
-      x -= r.left + e.clientLeft;
-      y -= r.top + e.clientTop;
-    }
     root = doc;
-    e = pick(root);
+    e = root.activeElement;
   }
 }`;
+
+// ownWorldDenied explains why a client command would reach a world the
+// focus check made, or returns ''.
+function ownWorldDenied(tabId, method, params) {
+  if (method === 'Page.createIsolatedWorld' && String(params.worldName || '').startsWith(PIN_WORLD)) {
+    return 'that world name is oko\'s own';
+  }
+  const ids = ownCtx.get(tabId);
+  if (!ids) return '';
+  for (const k of ['contextId', 'executionContextId']) {
+    if (params[k] !== undefined && ids.has(Number(params[k]))) return 'that execution context is oko\'s own';
+  }
+  return '';
+}
 
 function findFrame(tree, id) {
   if (!tree) return null;
@@ -231,7 +241,7 @@ function findFrame(tree, id) {
 // subtree, closed shadow trees included (DOM.describeNode pierces them).
 function framesIn(node, out = []) {
   if (!node) return out;
-  if (node.frameId && node.nodeName && /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME|PORTAL)$/.test(node.nodeName)) out.push(node.frameId);
+  if (node.frameId && node.nodeName && OWNER.test(node.nodeName)) out.push(node.frameId);
   for (const c of node.children || []) framesIn(c, out);
   for (const c of node.shadowRoots || []) framesIn(c, out);
   if (node.contentDocument) framesIn(node.contentDocument, out);
@@ -247,43 +257,23 @@ async function inputDenied(tabId, method, params, v) {
   const bound = ' the tab was handed to oko on ' + v.pin + ' and is bound to it, so oko does not click or type into frames of other sites';
   try {
     const { frameTree } = await send('Page.getFrameTree', {});
-    const top = frameTree.frame;
-    let w = pinWorlds.get(tabId);
-    let res;
-    for (let i = 0; i < 2; i++) {
-      if (!w || w.loaderId !== top.loaderId) {
-        const { executionContextId } = await send('Page.createIsolatedWorld', { frameId: top.id, worldName: PIN_WORLD });
-        w = { loaderId: top.loaderId, ctx: executionContextId };
-        pinWorlds.set(tabId, w);
-      }
-      const args = mouse ? [{ value: Number(params.x) || 0 }, { value: Number(params.y) || 0 }] : [];
-      try {
-        const g = await send('Runtime.evaluate', { expression: 'document', contextId: w.ctx, objectGroup: PIN_WORLD });
-        res = await send('Runtime.callFunctionOn', { functionDeclaration: TARGET_JS, objectId: g.result.objectId, arguments: args, objectGroup: PIN_WORLD });
-        break;
-      } catch (e) {
-        if (i) throw e;
-        w = null; // the world went away with its document: make a new one
-      }
-    }
-    if (res.exceptionDetails) throw new Error('hit test failed');
-    const oid = res.result && res.result.objectId;
     let frames = [];
-    if (oid) {
-      const { node } = await send('DOM.describeNode', { objectId: oid, depth: 1, pierce: true });
-      if (node.frameId && /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME|PORTAL)$/.test(node.nodeName)) {
-        frames = [node.frameId];
-      } else {
-        // A closed shadow tree hides where in it the click or focus goes:
-        // every frame in it counts.
-        for (const r of node.shadowRoots || []) {
-          if (r.shadowRootType !== 'closed') continue;
-          const inner = await send('DOM.describeNode', { backendNodeId: r.backendNodeId, depth: -1, pierce: true });
-          framesIn(inner.node, frames);
-        }
+    if (mouse) {
+      // Chrome's own hit test: no script is asked, and it sees through
+      // shadow roots (closed ones too) into frames of the page's process.
+      let loc = null;
+      try {
+        loc = await send('DOM.getNodeForLocation', { x: Math.round(Number(params.x) || 0), y: Math.round(Number(params.y) || 0), includeUserAgentShadowDOM: true });
+      } catch (e) {
+        if (!/no node/i.test(String(e && e.message || e))) throw e;
       }
+      if (loc) {
+        const { node } = await send('DOM.describeNode', { backendNodeId: loc.backendNodeId, depth: 0 });
+        frames = [node.frameId && OWNER.test(node.nodeName) ? node.frameId : loc.frameId];
+      }
+    } else {
+      frames = await focusFrames(tabId, frameTree);
     }
-    try { await send('Runtime.releaseObjectGroup', { objectGroup: PIN_WORLD }); } catch { /* */ }
     for (const id of frames) {
       const f = findFrame(frameTree, id);
       if (f) {
@@ -301,6 +291,55 @@ async function inputDenied(tabId, method, params, v) {
   } catch (e) {
     return 'oko could not tell which frame ' + (mouse ? 'this point is over' : 'holds keyboard focus') +
       ' (' + String(e && e.message || e) + '), so it does not send this input to a tab bound to ' + v.pin;
+  }
+}
+
+const OWNER = /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME|PORTAL)$/;
+
+// focusFrames lists the frames keyboard input could go to: the frame whose
+// owner holds focus, or every frame in a closed shadow tree that does.
+async function focusFrames(tabId, frameTree) {
+  const send = (meth, p) => chrome.debugger.sendCommand({ tabId }, meth, p);
+  const top = frameTree.frame;
+  let w = pinWorlds.get(tabId);
+  let res;
+  for (let i = 0; i < 2; i++) {
+    if (!w || w.loaderId !== top.loaderId) {
+      const { executionContextId } = await send('Page.createIsolatedWorld', { frameId: top.id, worldName: PIN_WORLD + randomHex(8) });
+      if (!ownCtx.has(tabId)) ownCtx.set(tabId, new Set());
+      ownCtx.get(tabId).add(executionContextId);
+      w = { loaderId: top.loaderId, ctx: executionContextId };
+      pinWorlds.set(tabId, w);
+    }
+    try {
+      res = await send('Runtime.evaluate', { expression: '(' + FOCUS_JS + ')()', contextId: w.ctx, objectGroup: PIN_WORLD });
+      break;
+    } catch (e) {
+      if (i) throw e;
+      w = null; // the world went away with its document: make a new one
+    }
+  }
+  try {
+    if (res.exceptionDetails) throw new Error('focus check failed');
+    const oid = res.result && res.result.objectId;
+    const frames = [];
+    if (oid) {
+      const { node } = await send('DOM.describeNode', { objectId: oid, depth: 1, pierce: true });
+      if (node.frameId && OWNER.test(node.nodeName)) {
+        frames.push(node.frameId);
+      } else {
+        // A closed shadow tree hides where in it the click or focus goes:
+        // every frame in it counts.
+        for (const r of node.shadowRoots || []) {
+          if (r.shadowRootType !== 'closed') continue;
+          const inner = await send('DOM.describeNode', { backendNodeId: r.backendNodeId, depth: -1, pierce: true });
+          framesIn(inner.node, frames);
+        }
+      }
+    }
+    return frames;
+  } finally {
+    try { await send('Runtime.releaseObjectGroup', { objectGroup: PIN_WORLD }); } catch { /* */ }
   }
 }
 
@@ -343,6 +382,7 @@ function letGo(tabId, reason) {
   controlled.delete(tabId);
   children.delete(tabId);
   pinWorlds.delete(tabId);
+  ownCtx.delete(tabId);
   lastRelease.set(tabId, reason);
   return detachTab(tabId);
 }
@@ -689,6 +729,10 @@ async function reply(m) {
 // denied explains why the bridge may not run method on a tab, or returns ''.
 // The bridge applies the same policy; this is the extension's own check.
 function denied(tabId, sessionId, method, params, v) {
+  if (!sessionId) {
+    const own = ownWorldDenied(tabId, method, params);
+    if (own) return own;
+  }
   if (sessionId) {
     const f = children.get(tabId)?.get(sessionId);
     if (!f) return 'not a frame of this tab';

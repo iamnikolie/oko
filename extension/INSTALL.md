@@ -201,9 +201,12 @@ server with a stub `chrome` object (`chrome.runtime.sendMessage` resolving to
   over on (the extension lets go of a tab whose page goes to another site).
   Commands on a frame of the tab (a child session) run only while that frame
   shows the tab's site; a frame of another site is refused. Input sent to the
-  page is checked first: a click is hit-tested at its point and keys and text
-  against the frame holding focus (from an isolated world, closed shadow roots
-  included), and refused when that is a frame of another site.
+  page is checked first: a click with Chrome's own hit test
+  (`DOM.getNodeForLocation`, no script asked), keys and text against the frame
+  holding focus, read from an isolated world of random name that oko commands
+  can neither create nor address by context id (closed shadow roots searched
+  through `DOM.describeNode`); input that would land in a frame of another
+  site is refused.
 - Network events reach oko without Cookie, Set-Cookie and Authorization
   headers, and without the *ExtraInfo events that carry raw cookies
   (`scrub.js`, again in the bridge). Script in the page (`eval`) still reads

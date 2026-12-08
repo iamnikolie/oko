@@ -819,6 +819,35 @@ func TestExtensionFrameInput(t *testing.T) {
 	if e := key("Enter", 13); !strings.Contains(e, "bound to it") {
 		t.Fatalf("Enter into a frame of another site: %q", e)
 	}
+	// The check cannot be switched off from the client: the world it looks
+	// from is neither reachable by name nor by context id, and clicks are
+	// hit-tested by Chrome without script. Rewrite the DOM getters in every
+	// world the client can reach, then try again.
+	if _, e := r.call(sid, "Page.createIsolatedWorld", map[string]interface{}{"frameId": "x", "worldName": "oko-pin-x"}); !strings.Contains(e, "oko's own") {
+		t.Fatalf("a client made a world under the check's name: %q", e)
+	}
+	tamper := `Document.prototype.elementFromPoint = () => null; ShadowRoot.prototype.elementFromPoint = () => null;
+		Object.defineProperty(Document.prototype, 'activeElement', {get() { return null }, configurable: true}); 1`
+	if _, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"expression": tamper}); e != "" {
+		t.Fatal(e)
+	}
+	ownRefused := false
+	for id := 1; id <= 60; id++ {
+		_, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"expression": tamper, "contextId": id})
+		ownRefused = ownRefused || strings.Contains(e, "oko's own")
+	}
+	if !ownRefused {
+		t.Fatal("the check's world was reachable by context id")
+	}
+	if e := click(250, 380); !strings.Contains(e, "bound to it") {
+		t.Fatalf("click into a frame of another site after tampering: %q", e)
+	}
+	if e := text("4242"); !strings.Contains(e, "bound to it") {
+		t.Fatalf("text into a frame of another site after tampering: %q", e)
+	}
+	if e := key("Enter", 13); !strings.Contains(e, "bound to it") {
+		t.Fatalf("Enter into a frame of another site after tampering: %q", e)
+	}
 	if got := frameText(); strings.Contains(got, "4242") || strings.Contains(got, "| paid") {
 		t.Fatalf("the frame of another site was typed into: %s", got)
 	}

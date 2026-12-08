@@ -36,13 +36,15 @@ Some things are known and by design rather than vulnerabilities:
   no cookie, storage or browser-level CDP method reaches the tab. Frames of
   other sites inside the tab (ones the page embeds or a command injects) are
   not driven: commands on their own sessions are refused, and the extension
-  hit-tests every click and checks which frame holds keyboard focus before it
-  sends input to the page, refusing input that would land in such a frame.
+  hit-tests every click (Chrome's own hit test) and checks which frame holds
+  keyboard focus (from a world oko commands cannot reach) before it sends
+  input to the page, refusing input that would land in such a frame.
   What stays reachable: screenshots show those frames' pixels; script on the
   page's own session reaches a frame of another host on the same site
   (`b.example.com` in a tab bound to `a.example.com`, same renderer process),
-  though input into it is refused; and a page script that moves focus between
-  the check and the keystroke could still steer one key. "Let oko open its own tabs" lets oko open any site in that Chrome
+  though input into it is refused; and a page script that moves a frame or
+  focus in the moment between the check and the event could still steer one
+  click or key. "Let oko open its own tabs" lets oko open any site in that Chrome
   profile.
 - **Page content is third-party input.** `read`, `snap`, `console` and `net`
   print what websites put there, unsanitized. An agent reading it should treat
