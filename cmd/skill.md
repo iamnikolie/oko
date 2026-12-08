@@ -238,6 +238,7 @@ Each pick looks like:
 ```sh
 oko tabs                 # * = your current, owner column: you / other session / -
 oko open <url> --new     # new background window, yours, becomes current (never steals focus)
+                         # http, https and about:blank only; file: needs --allow-file; javascript:, data:, chrome: are refused
 oko tab <id> [--front]   # switch your current tab; --front also shows it (raises Chrome)
 oko close [id]           # default: your current tab; another session's tab needs --force
 oko back | forward | reload
