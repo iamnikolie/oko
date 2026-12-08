@@ -163,6 +163,8 @@ type relay struct {
 	raw  string
 	up   *url.URL // nil: direct
 	tr   *http.Transport
+	// lastNote is the last refusal logged, see noteOnce.
+	lastNote string
 }
 
 // watch closes the listener once the profile's Chrome has been gone for a
@@ -183,27 +185,46 @@ func (r *relay) watch(ln net.Listener) {
 	}
 }
 
-// upstream returns the current upstream proxy (nil for direct) and the
-// transport for plain-HTTP requests through it.
-func (r *relay) upstream() (*url.URL, *http.Transport) {
+// errNoUpstream: the profile's state or proxy cannot be used. The relay
+// refuses connections then; going direct would browse from the real address.
+var errNoUpstream = errors.New("upstream proxy unavailable")
+
+// noteOnce logs msg unless it was the last thing logged, so a profile that
+// stays broken does not fill proxy.log with one line per connection.
+func (r *relay) noteOnce(msg string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lastNote != msg {
+		r.lastNote = msg
+		log.Print(msg)
+	}
+}
+
+// upstream returns the current upstream proxy (nil only when the profile's
+// proxy is explicitly empty: direct) and the transport for plain-HTTP
+// requests through it. It fails when the profile cannot be loaded or its
+// proxy cannot be parsed. The log lines never carry the proxy URL.
+func (r *relay) upstream() (*url.URL, *http.Transport, error) {
 	p, err := Load(r.name)
-	raw := ""
-	if err == nil {
-		raw = p.State.Proxy
+	if err != nil {
+		r.noteOnce("profile state unreadable, refusing connections: " + err.Error())
+		return nil, nil, errNoUpstream
+	}
+	raw := p.State.Proxy
+	var up *url.URL
+	if raw != "" {
+		if up, err = ParseProxy(raw); err != nil {
+			r.noteOnce("profile proxy invalid, refusing connections: " + err.Error())
+			return nil, nil, errNoUpstream
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.tr != nil && raw == r.raw {
-		return r.up, r.tr
+		r.lastNote = ""
+		return r.up, r.tr, nil
 	}
-	r.raw, r.up = raw, nil
-	if raw != "" {
-		if u, err := ParseProxy(raw); err == nil {
-			r.up = u
-		} else {
-			log.Printf("profile proxy invalid, going direct: %v", err)
-		}
-	}
+	r.raw, r.up = raw, up
 	if r.tr != nil {
 		r.tr.CloseIdleConnections()
 	}
@@ -213,14 +234,19 @@ func (r *relay) upstream() (*url.URL, *http.Transport) {
 	} else {
 		log.Printf("upstream direct")
 	}
-	return r.up, r.tr
+	r.lastNote = ""
+	return r.up, r.tr, nil
 }
 
 var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
 	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
 func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	up, tr := r.upstream()
+	up, tr, err := r.upstream()
+	if err != nil {
+		http.Error(w, "oko proxy relay: upstream proxy unavailable (see proxy.log)", http.StatusBadGateway)
+		return
+	}
 	if req.Method == http.MethodConnect {
 		r.tunnel(w, req, up)
 		return

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -145,10 +146,30 @@ func Load(name string) (*Profile, error) {
 	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	if b, err := os.ReadFile(p.statePath()); err == nil {
-		_ = json.Unmarshal(b, &p.State)
+	st, err := p.readState()
+	if err != nil {
+		return nil, err
 	}
+	p.State = st
 	return p, nil
+}
+
+// readState reads state.json. A missing file is a fresh profile; one that
+// cannot be read or parsed is an error, never an empty state: the empty state
+// means "no proxy", and the next Save would overwrite what is there.
+func (p *Profile) readState() (State, error) {
+	var st State
+	b, err := os.ReadFile(p.statePath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return st, nil
+	}
+	if err != nil {
+		return State{}, fmt.Errorf("profile %s: read state: %w", p.Name, err)
+	}
+	if err := json.Unmarshal(b, &st); err != nil {
+		return State{}, fmt.Errorf("profile %s: %s is not valid (%v); fix or remove it", p.Name, p.statePath(), err)
+	}
+	return st, nil
 }
 
 func (p *Profile) statePath() string   { return filepath.Join(p.Dir, "state.json") }
@@ -285,6 +306,12 @@ func (p *Profile) Launch(ctx context.Context, headless bool) (string, error) {
 }
 
 func (p *Profile) launch(ctx context.Context, headless bool) (string, error) {
+	// The state decides whether Chrome goes through the relay. Another command
+	// may have written it since Load, so check it still reads before starting
+	// a browser on its word.
+	if _, err := p.readState(); err != nil {
+		return "", err
+	}
 	// A fresh browser counts as used from the start, so an idle reaper (this
 	// profile's or one another command spawns for it) never closes it before
 	// the command that launched it gets to drive it.
