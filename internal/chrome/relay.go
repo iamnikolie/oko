@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -157,6 +158,20 @@ func ServeRelay(name string) error {
 	return err
 }
 
+// Limits that keep a stuck peer or a runaway page from holding the relay's
+// resources for good.
+const (
+	maxRelayConns = 256 // concurrent client connections served
+	dialTimeout   = 30 * time.Second
+	tlsTimeout    = 15 * time.Second
+	headerTimeout = 60 * time.Second
+	idleConnTime  = 90 * time.Second
+)
+
+// tunnelIdle closes a CONNECT tunnel that has moved no bytes either way for
+// this long.
+const tunnelIdle = 5 * time.Minute
+
 type relay struct {
 	name string
 	mu   sync.Mutex
@@ -165,6 +180,9 @@ type relay struct {
 	tr   *http.Transport
 	// lastNote is the last refusal logged, see noteOnce.
 	lastNote string
+	active   atomic.Int32  // connections being served
+	limit    int           // cap on active; 0 means maxRelayConns
+	idle     time.Duration // tunnel idle limit; 0 means tunnelIdle
 }
 
 // watch closes the listener once the profile's Chrome has been gone for a
@@ -228,7 +246,14 @@ func (r *relay) upstream() (*url.URL, *http.Transport, error) {
 	if r.tr != nil {
 		r.tr.CloseIdleConnections()
 	}
-	r.tr = &http.Transport{Proxy: http.ProxyURL(r.up), ForceAttemptHTTP2: false, IdleConnTimeout: 60 * time.Second}
+	r.tr = &http.Transport{
+		Proxy:                 http.ProxyURL(r.up),
+		ForceAttemptHTTP2:     false,
+		DialContext:           (&net.Dialer{Timeout: dialTimeout}).DialContext,
+		TLSHandshakeTimeout:   tlsTimeout,
+		ResponseHeaderTimeout: headerTimeout,
+		IdleConnTimeout:       idleConnTime,
+	}
 	if r.up != nil {
 		log.Printf("upstream %s", RedactProxy(raw))
 	} else {
@@ -242,6 +267,15 @@ var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy
 	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
 func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	limit := r.limit
+	if limit == 0 {
+		limit = maxRelayConns
+	}
+	defer r.active.Add(-1)
+	if int(r.active.Add(1)) > limit {
+		http.Error(w, "oko proxy relay: too many connections", http.StatusServiceUnavailable)
+		return
+	}
 	up, tr, err := r.upstream()
 	if err != nil {
 		http.Error(w, "oko proxy relay: upstream proxy unavailable (see proxy.log)", http.StatusBadGateway)
@@ -300,14 +334,44 @@ func (r *relay) tunnel(w http.ResponseWriter, req *http.Request, up *url.URL) {
 		return
 	}
 	_, _ = src.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+	idle := r.idle
+	if idle == 0 {
+		idle = tunnelIdle
+	}
+	both := [2]net.Conn{src, dst}
+	touch(both, idle)
 	go func() {
 		// Bytes the browser already sent past the CONNECT head sit in buf.
-		_, _ = io.Copy(dst, buf)
+		_, _ = io.Copy(dst, &idleReader{r: buf, conns: both, idle: idle})
 		closeWrite(dst)
 	}()
-	_, _ = io.Copy(src, rd)
+	_, _ = io.Copy(src, &idleReader{r: rd, conns: both, idle: idle})
 	src.Close()
 	dst.Close()
+}
+
+// touch pushes the idle deadline of both ends of a tunnel out by idle.
+func touch(conns [2]net.Conn, idle time.Duration) {
+	dl := time.Now().Add(idle)
+	for _, c := range conns {
+		_ = c.SetDeadline(dl)
+	}
+}
+
+// idleReader moves a tunnel's idle deadline on every byte read in either
+// direction, so a tunnel is cut only when both directions have been silent.
+type idleReader struct {
+	r     io.Reader
+	conns [2]net.Conn
+	idle  time.Duration
+}
+
+func (ir *idleReader) Read(p []byte) (int, error) {
+	n, err := ir.r.Read(p)
+	if n > 0 {
+		touch(ir.conns, ir.idle)
+	}
+	return n, err
 }
 
 func closeWrite(c net.Conn) {

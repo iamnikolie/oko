@@ -1,15 +1,21 @@
 package chrome
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // A proxy URL that fails to parse must not echo itself: its password would
@@ -114,6 +120,11 @@ func newTarget(t *testing.T) *target {
 			tg.dials.Add(1)
 			go func() {
 				defer c.Close()
+				// Read the request first: closing on unread bytes resets the
+				// connection under the client.
+				if _, err := http.ReadRequest(bufio.NewReader(c)); err != nil {
+					return
+				}
 				_, _ = c.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"))
 			}()
 		}
@@ -173,5 +184,117 @@ func TestRelayDirectWhenProxyEmpty(t *testing.T) {
 	}
 	if tg.dials.Load() == 0 {
 		t.Fatal("relay did not reach the target")
+	}
+}
+
+// The relay serves a bounded number of connections at once; the rest are told
+// to retry instead of piling up file descriptors.
+func TestRelayConnectionCap(t *testing.T) {
+	profileState(t, "p", `{}`)
+	release := make(chan struct{})
+	var inflight atomic.Int32
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inflight.Add(1)
+		<-release
+		w.Write([]byte("ok"))
+	}))
+	defer slow.Close()
+	rs := httptest.NewServer(&relay{name: "p", limit: 2})
+	defer rs.Close()
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock() // first, so a failed test does not hang the servers' Close
+	relayURL, _ := url.Parse(rs.URL)
+	client := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{Proxy: http.ProxyURL(relayURL), DisableKeepAlives: true},
+	}
+
+	codes := make(chan int, 4)
+	get := func() {
+		resp, err := client.Get(slow.URL)
+		if err != nil {
+			codes <- -1
+			return
+		}
+		resp.Body.Close()
+		codes <- resp.StatusCode
+	}
+	go get()
+	go get()
+	for i := 0; inflight.Load() < 2; i++ {
+		if i > 200 {
+			t.Fatal("the first two requests never reached the target")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	resp, err := client.Get(slow.URL)
+	if err != nil {
+		t.Fatalf("third request while two are open: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("third request while two are open: %d, want 503", resp.StatusCode)
+	}
+
+	unblock()
+	for i := 0; i < 2; i++ {
+		if c := <-codes; c != http.StatusOK {
+			t.Errorf("a request in flight got %d, want 200", c)
+		}
+	}
+	// The slots are free again.
+	go get()
+	if c := <-codes; c != http.StatusOK {
+		t.Errorf("request after the others finished: %d, want 200", c)
+	}
+}
+
+// A tunnel that moves no bytes for the idle limit is closed.
+func TestRelayTunnelIdleDeadline(t *testing.T) {
+	profileState(t, "p", `{}`)
+	const idle = 300 * time.Millisecond
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	held := make(chan net.Conn, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			held <- c // silent: never writes, never closes
+		}
+	}()
+	rs := httptest.NewServer(&relay{name: "p", idle: idle})
+	defer rs.Close()
+	defer func() { // first, so the relay's handler can end and Close returns
+		select {
+		case c := <-held:
+			c.Close()
+		default:
+		}
+	}()
+
+	c, err := net.Dial("tcp", strings.TrimPrefix(rs.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", ln.Addr(), ln.Addr())
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT: %v %v", resp, err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	start := time.Now()
+	if _, err := br.ReadByte(); err != io.EOF {
+		t.Fatalf("idle tunnel read: %v, want EOF after the idle limit", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("idle tunnel closed after %v, want about %v", d, idle)
 	}
 }
