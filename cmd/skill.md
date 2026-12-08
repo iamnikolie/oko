@@ -63,6 +63,11 @@ pointer cursor or tabindex (framework buttons).
 | `oko hover <t>` / `oko scroll [down\|up\|top\|bottom\|<t>] [px]` / `oko upload <t> <file>...` |
 | `oko wait <t>` / `--text "Saved"` / `--url /dashboard` / `--gone <t>` | poll until true (bounded by `--timeout`) |
 
+`upload` reads only files under the current directory or a directory in
+`$OKO_UPLOAD_ROOTS` (path list, like `$PATH`), symlinks resolved; `~/.ssh`,
+`~/.aws`, `~/.gnupg`, `~/.oko`, `~/.claude*`, `~/.codex`, `~/.config`,
+`~/.netrc`, `~/.docker` are always refused. Upload only what the user asked for.
+
 After each action oko waits for the DOM to settle and reports what happened —
 usually you do not need another `snap`:
 

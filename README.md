@@ -198,6 +198,11 @@ profile, `oko watch on` back on.
 - JS dialogs are answered during every command (they would otherwise freeze
   the tab) and reported.
 
+`oko upload` reads only files under the current directory or a directory in
+`$OKO_UPLOAD_ROOTS` (a path list), after resolving symlinks, and never from
+`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.oko`, `~/.claude*`, `~/.codex`, `~/.config`,
+`~/.netrc` or `~/.docker`.
+
 Security: anything local can drive a Chrome with an open debugging port. Keep
 banking and primary accounts out of oko profiles.
 

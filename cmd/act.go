@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
-	"path/filepath"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -632,12 +632,13 @@ var uploadCmd = &cobra.Command{
 	Args:  cobra.MinimumNArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var files []string
+		home, _ := os.UserHomeDir()
 		for _, f := range args[1:] {
-			abs, err := filepath.Abs(f)
+			real, err := checkUpload(f, uploadRoots(), home)
 			if err != nil {
 				return err
 			}
-			files = append(files, abs)
+			files = append(files, real)
 		}
 		return act(func(s *session, p *rod.Page) (string, error) {
 			el, err := element(p, args[0])

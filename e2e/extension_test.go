@@ -359,8 +359,10 @@ func TestExtensionProfile(t *testing.T) {
 	oko(t, "-p", "mine", "back")
 	oko(t, "-p", "mine", "wait", "#email")
 	oko(t, "-p", "mine", "open", base+"/upload.html")
-	file := filepath.Join(t.TempDir(), "note.txt")
+	updir := t.TempDir()
+	file := filepath.Join(updir, "note.txt")
 	_ = os.WriteFile(file, []byte("hi"), 0o600)
+	t.Setenv("OKO_UPLOAD_ROOTS", updir)
 	oko(t, "-p", "mine", "upload", "#f", file)
 	must(t, oko(t, "-p", "mine", "text", "#out"), "got note.txt")
 
