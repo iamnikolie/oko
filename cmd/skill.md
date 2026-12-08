@@ -314,12 +314,19 @@ oko ext release          # give back this Chrome profile's tabs;  oko ext unpair
 - oko sees and drives only handed-over tabs. With none, commands fail with
   "no tab is handed to oko": ask the user to click the oko icon on the tab and
   press "Give this tab to oko". Never ask them to hand over banking or email.
+- A handed-over tab is bound to its site (host): `open` to another site is
+  refused ("bound to"), and when the page itself goes to another site (a link,
+  a redirect, a login on another domain) oko lets go of the tab. Ask the user
+  to hand over a tab on that site; tabs oko opened itself are not bound.
 - `open --new`, `revive` and other new-tab paths need the popup's opt-in
   "Let oko open its own tabs"; such tabs go into an orange "oko" group.
 - Refused on an extension profile, with a reason: `window`, `viewport`, the
   element picker (`pick`, `picks`, `watch`), `perf trace|heap|lighthouse`,
   `up --headless/--proxy/--lang/--idle`. Only page-level CDP reaches the tab:
-  no cookies, storage or other tabs; `open` takes http(s) and about:blank.
+  no cookie or storage commands, no other tabs, and network events come
+  without Cookie or Authorization headers; `open` takes http(s) and
+  about:blank. `eval` still runs as the page: what the page's own script can
+  read (non-HttpOnly cookies, localStorage), it can read.
 - "link closed" in the popup (half-lidded red eye with `!` on the toolbar):
   the bridge failed a security check, in the handshake (something else on the
   port cannot prove the pairing) or on a message. The extension lets go of

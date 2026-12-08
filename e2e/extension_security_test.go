@@ -11,11 +11,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
+	gws "github.com/gorilla/websocket"
 	"github.com/iamnikolie/oko/internal/bridge"
 	"golang.org/x/net/websocket"
 )
@@ -431,5 +433,168 @@ func TestExtensionRelay(t *testing.T) {
 				t.Fatalf("tabs after a failed frame: %+v", after)
 			}
 		})
+	}
+}
+
+// rawCDP is a bare CDP client on the bridge, keeping every frame it receives
+// as text, so a test can look for a value anywhere in what reached it.
+type rawCDP struct {
+	t      *testing.T
+	conn   *gws.Conn
+	mu     sync.Mutex
+	next   int
+	frames []string
+	waits  map[int]chan map[string]json.RawMessage
+}
+
+func dialRawCDP(t *testing.T, u string) *rawCDP {
+	t.Helper()
+	conn, _, err := gws.DefaultDialer.Dial(u, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &rawCDP{t: t, conn: conn, waits: map[int]chan map[string]json.RawMessage{}}
+	t.Cleanup(func() { _ = conn.Close() })
+	go func() {
+		for {
+			_, b, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var m map[string]json.RawMessage
+			_ = json.Unmarshal(b, &m)
+			r.mu.Lock()
+			r.frames = append(r.frames, string(b))
+			var id int
+			_ = json.Unmarshal(m["id"], &id)
+			ch := r.waits[id]
+			delete(r.waits, id)
+			r.mu.Unlock()
+			if ch != nil {
+				ch <- m
+			}
+		}
+	}()
+	return r
+}
+
+// call sends one command and returns its result, or the error message.
+func (r *rawCDP) call(session, method string, params interface{}) (json.RawMessage, string) {
+	r.mu.Lock()
+	r.next++
+	id := r.next
+	ch := make(chan map[string]json.RawMessage, 1)
+	r.waits[id] = ch
+	r.mu.Unlock()
+	msg := map[string]interface{}{"id": id, "method": method, "params": params}
+	if session != "" {
+		msg["sessionId"] = session
+	}
+	if err := r.conn.WriteJSON(msg); err != nil {
+		r.t.Fatal(err)
+	}
+	select {
+	case m := <-ch:
+		if e, ok := m["error"]; ok {
+			return nil, string(e)
+		}
+		return m["result"], ""
+	case <-time.After(30 * time.Second):
+		r.t.Fatalf("%s: no answer", method)
+	}
+	return nil, ""
+}
+
+func (r *rawCDP) seen() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.Join(r.frames, "\n")
+}
+
+// TestExtensionSiteAndCredentials: a handed-over tab gives oko its page, not
+// the owner's sessions. Network events reach oko without cookies or
+// Authorization headers, and the tab stays on the site it was handed over on:
+// oko cannot send it to another site, and lets go of it when the page itself
+// goes to one.
+func TestExtensionSiteAndCredentials(t *testing.T) {
+	h, c, tab, _ := pairedExtension(t)
+	const secret = "synthetic-credential"
+	if _, err := h.b.Call(context.Background(), "", "Storage.setCookies", map[string]interface{}{"cookies": []interface{}{
+		map[string]interface{}{"name": "oko_session", "value": secret + "-cookie", "url": base, "httpOnly": true}}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	u, err := c.CDPURL(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := dialRawCDP(t, u)
+	st, err := c.Status(ctx)
+	if err != nil || len(st.Tabs) != 1 {
+		t.Fatal(st, err)
+	}
+	if want := strings.TrimPrefix(base, "http://"); st.Tabs[0].Pin != want {
+		t.Fatalf("tab pin %q, want %q", st.Tabs[0].Pin, want)
+	}
+	res, e := r.call("", "Target.attachToTarget", map[string]interface{}{"targetId": st.Tabs[0].TargetID, "flatten": true})
+	if e != "" {
+		t.Fatal(e)
+	}
+	var att struct {
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(res, &att)
+	sid := att.SessionID
+
+	// Credentials: the document request carries the HttpOnly cookie, a fetch
+	// an Authorization header; neither reaches oko, the requests do.
+	if _, e := r.call(sid, "Network.enable", map[string]interface{}{}); e != "" {
+		t.Fatal(e)
+	}
+	if _, e := r.call(sid, "Page.reload", map[string]interface{}{}); e != "" {
+		t.Fatal(e)
+	}
+	time.Sleep(time.Second)
+	if _, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"awaitPromise": true,
+		"expression": `fetch('/article.html', {headers: {Authorization: 'Bearer ` + secret + `-auth'}}).then(r => r.status)`}); e != "" {
+		t.Fatal(e)
+	}
+	waitFor(t, func() bool {
+		s := r.seen()
+		return strings.Contains(s, "Network.requestWillBeSent") && strings.Contains(s, "/article.html") && strings.Contains(s, "Network.loadingFinished")
+	})
+	time.Sleep(500 * time.Millisecond)
+	if s := r.seen(); strings.Contains(s, secret) {
+		i := strings.Index(s, secret)
+		t.Fatalf("a credential reached the oko command: …%s…", s[max(0, i-300):min(len(s), i+60)])
+	}
+
+	// Site: oko cannot take the tab to another site, through the bridge or
+	// the extension; the same site is fine.
+	if _, e := r.call(sid, "Page.navigate", map[string]interface{}{"url": alt + "/article.html"}); !strings.Contains(e, "bound to") {
+		t.Fatalf("navigate to another site through the bridge: %q", e)
+	}
+	if _, err := h.js(fmt.Sprintf(`oko._op({op:'cdp', tabId:%d, method:'Page.navigate', params:{url:%q}})`, tab, alt+"/article.html")); err == nil || !strings.Contains(err.Error(), "bound to") {
+		t.Fatalf("navigate to another site in the extension: %v", err)
+	}
+	if _, e := r.call(sid, "Page.navigate", map[string]interface{}{"url": base + "/cards.html"}); e != "" {
+		t.Fatalf("navigate on the same site: %s", e)
+	}
+	// The page leaves by itself: oko lets go of the tab and says why.
+	time.Sleep(500 * time.Millisecond)
+	if _, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"expression": "location.href = " + strconv.Quote(alt+"/article.html")}); e != "" {
+		t.Fatal(e)
+	}
+	waitFor(t, func() bool { return strings.Contains(oko(t, "ext", "status"), "tabs handed to oko: none") })
+	var after struct {
+		Released map[string]string `json:"released"`
+	}
+	_ = json.Unmarshal([]byte(h.mustJS("oko.state()")), &after)
+	if why := after.Released[strconv.Itoa(tab)]; !strings.Contains(why, "left "+strings.TrimPrefix(base, "http://")) {
+		t.Fatalf("release reason %q", why)
+	}
+	if _, e := r.call(sid, "Runtime.evaluate", map[string]interface{}{"expression": "document.cookie"}); e == "" {
+		t.Fatal("the released tab still answers")
 	}
 }

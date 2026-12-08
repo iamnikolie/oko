@@ -36,6 +36,11 @@ type Tab struct {
 	Title    string `json:"title"`
 	// Own marks a tab oko opened itself (only with the popup's opt-in).
 	Own bool `json:"own"`
+	// Pin is the site (host, with a non-default port) a handed-over tab is
+	// bound to: the extension lets go of the tab once it shows another site,
+	// and neither side navigates it to one. "" for oko's own tabs, and for a
+	// blank tab until it opens its first site.
+	Pin string `json:"pin,omitempty"`
 }
 
 // Status is what 'oko ext status' and 'oko status' show: the bridge, and the

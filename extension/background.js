@@ -6,6 +6,7 @@
 // authenticated both ways (protocol.js), and only the CDP methods in
 // cdp-policy.json reach a tab.
 import { restricted } from './restricted.js';
+import { scrubEvent } from './scrub.js';
 import { BUILD } from './build.js';
 import policy from './cdp-policy.json' with { type: 'json' };
 import {
@@ -19,8 +20,9 @@ const BRIDGE_METHODS = new Set(policy.bridge);
 const DEFAULT_PORT = 47222;
 const PROTOCOL = '1.3';
 
-// tabId -> { own: bool }. Mirrored to storage.session so a restarted worker
-// knows which attachments are its own; cleared when Chrome restarts.
+// tabId -> { own: bool, pin: host }. Mirrored to storage.session so a
+// restarted worker knows which attachments are its own; cleared when Chrome
+// restarts. pin is the site a handed-over tab is bound to (see leftPin).
 const controlled = new Map();
 const lastRelease = new Map(); // tabId -> reason, shown in the popup
 const children = new Map(); // tabId -> Set of child session ids (frames)
@@ -114,7 +116,8 @@ function paintTab(tabId) {
   const t = controlled.get(tabId);
   if (t && link === 'on') {
     chrome.action.setIcon({ tabId, path: eyeIcon('held') }).catch(() => {});
-    chrome.action.setTitle({ tabId, title: t.own ? 'oko opened and controls this tab' : 'oko controls this tab' }).catch(() => {});
+    const title = t.own ? 'oko opened and controls this tab' : 'oko controls this tab' + (t.pin ? ' while it shows ' + t.pin : '');
+    chrome.action.setTitle({ tabId, title }).catch(() => {});
   } else {
     chrome.action.setIcon({ tabId, path: eyeIcon(EYE[link] || 'off') }).catch(() => {});
     chrome.action.setTitle({ tabId, title: TITLE[link] || 'oko' }).catch(() => {});
@@ -135,6 +138,43 @@ function attachError(e) {
   return new Error(m);
 }
 
+// hostOf is the host (with a non-default port) of an http(s) URL, else ''.
+// http and https of one host count as the same site.
+export function hostOf(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'http:' || u.protocol === 'https:') return u.host.toLowerCase();
+  } catch { /* not a URL */ }
+  return '';
+}
+
+// leftPin explains why a handed-over tab whose page is now at url is no
+// longer oko's to drive, or returns ''. Handing over a tab gives oko that
+// site, not every site the browser is logged into: a tab is pinned to the
+// host it showed when handed over (a blank tab: to the first site it opens),
+// and oko lets go of it once it shows another. A tab oko opened itself (only
+// with the popup's opt-in) is not pinned: that opt-in already lets oko open
+// any site.
+function leftPin(v, url) {
+  if (!v || v.own) return '';
+  const host = hostOf(url);
+  if (!host) return '';
+  if (!v.pin) {
+    v.pin = host;
+    save().catch(() => {});
+    return '';
+  }
+  return host === v.pin ? '' : 'it left ' + v.pin + ' for ' + host;
+}
+
+// navigateDenied explains why a tab may not be sent to url, or returns ''.
+function navigateDenied(v, url) {
+  const host = hostOf(url);
+  if (!v || v.own || !v.pin || !host || host === v.pin) return '';
+  return 'this tab was handed to oko on ' + v.pin + ' and is bound to it; hand over a tab on ' + host +
+    ' (or let oko open its own tabs) to drive that site';
+}
+
 export async function giveTab(tabId, own = false) {
   await load();
   if (controlled.has(tabId)) return;
@@ -146,7 +186,7 @@ export async function giveTab(tabId, own = false) {
   } catch (e) {
     throw attachError(e);
   }
-  controlled.set(tabId, { own });
+  controlled.set(tabId, { own, pin: own ? '' : hostOf(tab.url || tab.pendingUrl || '') });
   lastRelease.delete(tabId);
   await save();
   paintTab(tabId);
@@ -197,7 +237,7 @@ async function tabList() {
   for (const [tabId, v] of controlled) {
     try {
       const t = await chrome.tabs.get(tabId);
-      out.push({ tabId, targetId: ids.get(tabId) || '', url: t.url || t.pendingUrl || '', title: t.title || '', own: !!v.own });
+      out.push({ tabId, targetId: ids.get(tabId) || '', url: t.url || t.pendingUrl || '', title: t.title || '', own: !!v.own, pin: v.own ? '' : v.pin || '' });
     } catch { /* closing */ }
   }
   return out;
@@ -499,7 +539,7 @@ async function reply(m) {
 
 // denied explains why the bridge may not run method on a tab, or returns ''.
 // The bridge applies the same policy; this is the extension's own check.
-function denied(tabId, sessionId, method, params) {
+function denied(tabId, sessionId, method, params, v) {
   if (sessionId && !children.get(tabId)?.has(sessionId)) return 'not a frame of this tab';
   if (BRIDGE_METHODS.has(method)) {
     if (method === 'Target.setAutoAttach') {
@@ -515,6 +555,8 @@ function denied(tabId, sessionId, method, params) {
     const url = String(params.url || '');
     if (restricted(url)) return restricted(url);
     if (url !== 'about:blank' && !/^https?:\/\//i.test(url)) return 'only http(s) and about:blank can be opened through the extension';
+    const off = navigateDenied(v, url);
+    if (off) return off;
   }
   return '';
 }
@@ -527,7 +569,17 @@ async function op(m) {
   switch (m.op) {
     case 'cdp': {
       mine(m.tabId);
-      const why = denied(m.tabId, m.sessionId, m.method, m.params || {});
+      // The page may have moved on since the last command (a link, a
+      // redirect, script): check the site it shows now, not the one it was
+      // handed over on.
+      const v = controlled.get(m.tabId);
+      const now = await chrome.tabs.get(m.tabId);
+      const left = leftPin(v, now.url || '');
+      if (left) {
+        await releaseTab(m.tabId, left);
+        throw new Error('oko let go of this tab: ' + left + '. Hand it over again to drive that site');
+      }
+      const why = denied(m.tabId, m.sessionId, m.method, m.params || {}, v);
       if (why) throw new Error(why);
       const target = m.sessionId ? { tabId: m.tabId, sessionId: m.sessionId } : { tabId: m.tabId };
       return chrome.debugger.sendCommand(target, m.method, m.params || {});
@@ -597,7 +649,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (!source.sessionId && method === 'Target.detachedFromTarget' && params?.sessionId) {
     children.get(source.tabId)?.delete(params.sessionId);
   }
-  send({ ev: 'cdp', tabId: source.tabId, sessionId: source.sessionId || '', method, params: params || {} });
+  const clean = scrubEvent(method, params || {});
+  if (!clean) return;
+  send({ ev: 'cdp', tabId: source.tabId, sessionId: source.sessionId || '', method, params: clean });
 });
 
 chrome.debugger.onDetach.addListener((source, reason) => {
@@ -624,6 +678,11 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (!controlled.has(tabId)) return;
   if (change.url && restricted(change.url)) {
     releaseTab(tabId, 'navigated to a page oko may not drive');
+    return;
+  }
+  const left = change.url ? leftPin(controlled.get(tabId), change.url) : '';
+  if (left) {
+    releaseTab(tabId, left);
     return;
   }
   if (change.url || change.title || change.status === 'complete') {

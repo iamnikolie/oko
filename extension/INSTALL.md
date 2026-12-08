@@ -138,7 +138,8 @@ link to the bridge, `chrome.debugger` per handed-over tab, toolbar icon),
 `protocol.js` (HMAC/ECDH/channel), `cdp-policy.json` (the CDP allow-list, also
 read by the bridge), `build.js` (`'source'` in the checkout; oko writes the
 build hash there, so an extension loaded from the checkout never reloads
-itself), `popup.*`, `restricted.js`, `icons/`. `embed.go` embeds
+itself), `popup.*`, `restricted.js`, `scrub.js` (credentials out of relayed
+Network events), `icons/`. `embed.go` embeds
 these files in the oko binary; the bridge side is `internal/bridge`, the CLI
 side `cmd/ext.go`.
 
@@ -194,6 +195,11 @@ server with a stub `chrome` object (`chrome.runtime.sendMessage` resolving to
   way, after the bridge proved it first, and get a short-lived ticket; the
   secret itself is never sent.
 - Only the CDP methods page commands need reach a tab (`cdp-policy.json`,
-  checked by the bridge and again by the extension): no cookies, no storage,
-  no other tabs, no browser-level calls, no downloads; navigation only to
-  http(s) and about:blank.
+  checked by the bridge and again by the extension): no cookie or storage
+  methods, no other tabs, no browser-level calls, no downloads; navigation
+  only to http(s) and about:blank, and only on the site the tab was handed
+  over on (the extension lets go of a tab whose page goes to another site).
+- Network events reach oko without Cookie, Set-Cookie and Authorization
+  headers, and without the *ExtraInfo events that carry raw cookies
+  (`scrub.js`, again in the bridge). Script in the page (`eval`) still reads
+  what the page itself can.

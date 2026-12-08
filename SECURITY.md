@@ -28,6 +28,14 @@ Some things are known and by design rather than vulnerabilities:
 - **Proxy credentials are stored in plain text** in
   `~/.oko/profiles/<name>/state.json` at mode 0600, like `.netrc`. The local
   proxy relay listens on 127.0.0.1 without authentication of its own.
+- **A handed-over tab is that site's page.** On your own Chrome (the
+  extension), oko can do on a handed-over tab what the page's own script can:
+  read its DOM, script-readable cookies and storage, and send requests as you
+  to that site. The tab is bound to the site it was handed over on, Cookie and
+  Authorization headers are removed from the network events oko receives, and
+  no cookie, storage or browser-level CDP method reaches the tab. Frames of
+  other sites that the page embeds are reachable inside it. "Let oko open its
+  own tabs" lets oko open any site in that Chrome profile.
 - **Page content is third-party input.** `read`, `snap`, `console` and `net`
   print what websites put there, unsanitized. An agent reading it should treat
   it as untrusted (prompt injection).

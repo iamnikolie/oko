@@ -288,6 +288,17 @@ func randomID() string {
 	return s
 }
 
+// tabPin is the site a handed-over tab is bound to ("" when none: oko's own
+// tab, or a blank tab not yet on a site).
+func (s *hub) tabPin(tabID int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t := s.tabs[tabID]; t != nil && !t.Own {
+		return t.Pin
+	}
+	return ""
+}
+
 func (s *hub) tabByTarget(id string) *Tab {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -342,7 +353,7 @@ func (s *hub) sessionCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
 	default:
 		return nil, &cdpError{Code: -32001, Message: "Session with given id not found."}
 	}
-	if why := clientAllowed(req.Method, req.Params); why != "" {
+	if why := clientAllowed(req.Method, req.Params, s.tabPin(er.TabID)); why != "" {
 		return nil, &cdpError{Code: -32601, Message: why}
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, extCallTimeout)
@@ -446,6 +457,10 @@ func (s *hub) dropClient(c *cdpClient) {
 // Events of a child target (out-of-process frame) go to the client sessions
 // attached to that child, under their own session ids.
 func (s *hub) routeEvent(tabID int, child, method string, params json.RawMessage) {
+	params, ok := scrubEvent(method, params)
+	if !ok {
+		return
+	}
 	if child == "" {
 		var p struct {
 			SessionID  string `json:"sessionId"`

@@ -187,7 +187,7 @@ func TestRestrictedURL(t *testing.T) {
 
 func TestPolicy(t *testing.T) {
 	for _, m := range []string{"Runtime.evaluate", "Input.dispatchMouseEvent", "Page.captureScreenshot", "DOM.setFileInputFiles"} {
-		if why := clientAllowed(m, nil); why != "" {
+		if why := clientAllowed(m, nil, ""); why != "" {
 			t.Errorf("%s refused: %s", m, why)
 		}
 	}
@@ -195,11 +195,11 @@ func TestPolicy(t *testing.T) {
 		"Storage.clearDataForOrigin", "Target.createTarget", "Target.getTargets", "Target.attachToTarget", "Target.setAutoAttach",
 		"Target.closeTarget", "Browser.getVersion", "SystemInfo.getInfo", "Tracing.start", "IO.read", "Fetch.enable",
 		"Page.setDownloadBehavior", "Browser.setDownloadBehavior"} {
-		if clientAllowed(m, nil) == "" {
+		if clientAllowed(m, nil, "") == "" {
 			t.Errorf("%s allowed", m)
 		}
 	}
-	nav := func(u string) string { return clientAllowed("Page.navigate", []byte(`{"url":"`+u+`"}`)) }
+	nav := func(u string) string { return clientAllowed("Page.navigate", []byte(`{"url":"`+u+`"}`), "") }
 	for _, u := range []string{"https://a.example/", "http://localhost:1/x", "about:blank"} {
 		if why := nav(u); why != "" {
 			t.Errorf("navigate %s refused: %s", u, why)
@@ -208,6 +208,37 @@ func TestPolicy(t *testing.T) {
 	for _, u := range []string{"file:///etc/passwd", "chrome://settings", "javascript:alert(1)", "data:text/html,x", "about:version"} {
 		if nav(u) == "" {
 			t.Errorf("navigate %s allowed", u)
+		}
+	}
+}
+
+// TestPinnedNavigate: a handed-over tab stays on the site it was handed over
+// on; http and https of one host, and paths, are the same site.
+func TestPinnedNavigate(t *testing.T) {
+	nav := func(pin, u string) string {
+		return clientAllowed("Page.navigate", []byte(`{"url":"`+u+`"}`), pin)
+	}
+	for _, c := range []struct{ pin, u string }{
+		{"app.example", "https://app.example/settings"},
+		{"app.example", "http://app.example/"},
+		{"app.example", "https://app.example:443/x"},
+		{"localhost:5173", "http://localhost:5173/a"},
+		{"app.example", "about:blank"},
+		{"", "https://bank.example/"}, // own tab, or a blank tab not yet on a site
+	} {
+		if why := nav(c.pin, c.u); why != "" {
+			t.Errorf("pin %q, navigate %s refused: %s", c.pin, c.u, why)
+		}
+	}
+	for _, c := range []struct{ pin, u string }{
+		{"app.example", "https://bank.example/"},
+		{"app.example", "https://login.app.example/"},
+		{"app.example", "https://app.example:8443/"},
+		{"localhost:5173", "http://localhost:3000/"},
+		{"localhost:5173", "http://127.0.0.1:5173/"},
+	} {
+		if why := nav(c.pin, c.u); !strings.Contains(why, "bound to") {
+			t.Errorf("pin %q, navigate %s allowed (%q)", c.pin, c.u, why)
 		}
 	}
 }
