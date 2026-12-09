@@ -94,12 +94,21 @@ func antigravityDir() string {
 	return filepath.Join(h, ".gemini", "config")
 }
 
+// hasAntigravity reports an Antigravity install: its config dir, or one of
+// its app data dirs (~/.gemini/antigravity, -cli, -ide). ~/.gemini alone is
+// also there for the plain Gemini CLI, so it does not count.
 func hasAntigravity() bool {
 	if dirExists(antigravityDir()) {
 		return true
 	}
 	h, _ := os.UserHomeDir()
-	return dirExists(filepath.Join(h, ".gemini"))
+	m, _ := filepath.Glob(filepath.Join(h, ".gemini", "antigravity*"))
+	for _, d := range m {
+		if dirExists(d) {
+			return true
+		}
+	}
+	return false
 }
 
 func dirExists(p string) bool {

@@ -1,8 +1,11 @@
 package e2e
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,6 +32,12 @@ func startClickTraceServer(t *testing.T) (string, *atomic.Int64) {
 		time.Sleep(3 * time.Second)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("slow-ok"))
+	})
+	mux.HandleFunc("/api/form-422", func(w http.ResponseWriter, r *http.Request) {
+		submissions.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte("<!doctype html><title>Invalid</title><p>Invalid email</p>"))
 	})
 	mux.Handle("/", http.FileServer(http.Dir("testdata")))
 	return serve("localhost", mux), &submissions
@@ -180,4 +189,103 @@ func TestClickTraceAlonePendingAndHTTPError(t *testing.T) {
 	if got := subs.Load(); got != 2 {
 		t.Fatalf("submissions = %d, want 2", got)
 	}
+}
+
+// A disabled target waits only until --timeout, not the connection's grace.
+func TestClickDisabledHonorsTimeout(t *testing.T) {
+	srv, subs := startClickTraceServer(t)
+	oko(t, "open", srv+"/click-trace.html")
+	start := time.Now()
+	out := oko(t, "!", "click", "#btn-disabled", "--trace", "--timeout", "500ms")
+	elapsed := time.Since(start)
+	must(t, out, "dispatch: unsent", "disabled")
+	if elapsed > 3*time.Second {
+		t.Fatalf("click on a disabled target took %s with --timeout 500ms", elapsed)
+	}
+	if got := subs.Load(); got != 0 {
+		t.Fatalf("submissions = %d, want 0", got)
+	}
+}
+
+// Only rendered text satisfies --wait-text, and text standing on the page
+// before the click needs a fresh appearance.
+func TestClickWaitTextRenderedAndFresh(t *testing.T) {
+	srv, _ := startClickTraceServer(t)
+	oko(t, "open", srv+"/click-trace.html")
+	out := oko(t, "!", "click", "#btn-hidden-child", "--wait-text", "Saved", "--timeout", "1s")
+	must(t, out, "dispatch: sent", "wait: timeout")
+
+	oko(t, "open", srv+"/click-trace.html?pre_saved=1")
+	out = oko(t, "!", "click", "#btn-noop", "--wait-text", "Saved", "--timeout", "1s")
+	must(t, out, "dispatch: sent", "wait: timeout")
+	out = oko(t, "click", "#btn-flash", "--wait-text", "Saved", "--timeout", "5s")
+	must(t, out, "dispatch: sent", "wait: ok")
+}
+
+// --wait-url matches a tab the click opened, and the report follows it; a tab
+// another caller opens meanwhile neither matches nor is followed.
+func TestClickWaitURLNewTab(t *testing.T) {
+	srv, _ := startClickTraceServer(t)
+	oko(t, "open", srv+"/click-trace.html")
+	out := oko(t, "click", "#lnk-blank", "--wait-url", "from=blank", "--timeout", "5s")
+	must(t, out, "dispatch: sent", "wait: ok", "new tab", "from=blank")
+	oko(t, "close")
+
+	oko(t, "open", srv+"/click-trace.html")
+	defer oko(t, "--session", "unrelated-tab", "done")
+	wait := okoBg(t, "click", "#btn-noop", "--wait-url", "unrelated=1", "--timeout", "4s")
+	time.Sleep(1500 * time.Millisecond)
+	oko(t, "--session", "unrelated-tab", "open", srv+"/click-trace-done.html?unrelated=1")
+	out, err := wait()
+	if err == nil {
+		t.Fatalf("wait-url matched a tab the click did not open:\n%s", out)
+	}
+	must(t, out, "dispatch: sent", "wait: timeout")
+	mustNot(t, out, "new tab")
+}
+
+// A dialog answered during --trace --json lands in the report; stdout is one
+// JSON value.
+func TestClickTraceJSONWithDialog(t *testing.T) {
+	srv, _ := startClickTraceServer(t)
+	oko(t, "open", srv+"/click-trace.html")
+	c := exec.Command(bin, "click", "#btn-confirm", "--trace", "--json", "--timeout", "5s")
+	var stdout, stderr bytes.Buffer
+	c.Stdout, c.Stderr = &stdout, &stderr
+	if err := c.Run(); err != nil {
+		t.Fatalf("click: %v\n%s%s", err, stdout.String(), stderr.String())
+	}
+	var rep struct {
+		Dispatch string   `json:"dispatch"`
+		Dialogs  []string `json:"dialogs"`
+	}
+	dec := json.NewDecoder(&stdout)
+	if err := dec.Decode(&rep); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout.String())
+	}
+	if dec.More() {
+		t.Fatalf("stdout has more than one JSON value:\n%s", stdout.String())
+	}
+	if rep.Dispatch != "sent" || len(rep.Dialogs) != 1 || !strings.Contains(rep.Dialogs[0], "Save changes?") {
+		t.Fatalf("report = %+v", rep)
+	}
+}
+
+// A form POST answered with a document shows in --trace.
+func TestClickTraceFormPost(t *testing.T) {
+	srv, subs := startClickTraceServer(t)
+	oko(t, "open", srv+"/click-trace.html")
+	out := oko(t, "click", "#btn-form", "--trace")
+	must(t, out, "dispatch: sent", "POST ", "/api/form-422", "422")
+	if got := subs.Load(); got != 1 {
+		t.Fatalf("submissions = %d, want 1", got)
+	}
+}
+
+// --js on a handler that navigates at once still counts as sent and waits.
+func TestClickJSImmediateNavigation(t *testing.T) {
+	srv, _ := startClickTraceServer(t)
+	oko(t, "open", srv+"/click-trace.html")
+	out := oko(t, "click", "#btn-nav-now", "--js", "--wait-url", "/click-trace-done.html", "--timeout", "5s")
+	must(t, out, "dispatch: sent", "wait: ok")
 }

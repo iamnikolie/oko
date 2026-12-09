@@ -25,8 +25,17 @@
       <button id="btn-nav" type="button">Navigate</button>
       <button id="btn-console" type="button">Console Error</button>
       <button id="btn-noop" type="button">Noop</button>
+      <button id="btn-disabled" type="button" disabled>Disabled</button>
+      <button id="btn-hidden-child" type="button">Hidden Child</button>
+      <button id="btn-confirm" type="button">Confirm Save</button>
+      <button id="btn-nav-now" type="button">Navigate Now</button>
+      <a id="lnk-blank" href="/click-trace-done.html?from=blank" target="_blank">Open Done</a>
     </div>
   </div>
+  <form id="form-422" method="post" action="/api/form-422">
+    <input type="hidden" name="email" value="bad">
+    <button id="btn-form" type="submit">Submit Form</button>
+  </form>
 
   <script>
     const errEl = document.getElementById('err-msg');
@@ -38,6 +47,9 @@
     const params = new URLSearchParams(location.search);
     if (params.get('pre_error') === '1') {
       console.error('historical-pre-click-error');
+    }
+    if (params.get('pre_saved') === '1') {
+      toast.textContent = 'Saved';
     }
     if (params.get('pre_flash') === '1') {
       toast.textContent = 'Saved';
@@ -70,6 +82,22 @@
 
     document.getElementById('btn-nav').addEventListener('click', () => {
       setTimeout(() => { location.href = '/click-trace-done.html'; }, 50);
+    });
+
+    document.getElementById('btn-hidden-child').addEventListener('click', () => {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = '<span style="display:none">Saved</span>';
+      document.body.appendChild(wrap);
+    });
+
+    document.getElementById('btn-confirm').addEventListener('click', async () => {
+      if (confirm('Save changes?')) {
+        await fetch('/api/submit-ok', { method: 'POST', body: 'confirmed' });
+      }
+    });
+
+    document.getElementById('btn-nav-now').addEventListener('click', () => {
+      location.href = '/click-trace-done.html';
     });
 
     document.getElementById('btn-console').addEventListener('click', () => {

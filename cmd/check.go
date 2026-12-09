@@ -46,8 +46,13 @@ type checkClippedDialog struct {
 	Edges    []string `json:"edges"`
 }
 
+type checkViewport struct {
+	W int `json:"w"`
+	H int `json:"h"`
+}
+
 type checkResult struct {
-	Viewport              struct{ W, H int }   `json:"viewport"`
+	Viewport              checkViewport        `json:"viewport"`
 	ScrollWidth           int                  `json:"scroll_width"`
 	OverflowPx            int                  `json:"overflow_px"`
 	OverflowElements      []checkOverflowEl    `json:"overflow_elements,omitempty"`

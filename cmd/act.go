@@ -128,31 +128,26 @@ func act(fn func(s *session, p *rod.Page) (string, error)) error {
 		settle(p)
 		fmt.Fprintln(stdout, msg)
 
-		// A click on target=_blank opens a tab; follow it.
-		if tabsAfter, err := s.tabs(); err == nil && len(tabsAfter) > len(tabsBefore) {
-			known := map[proto.TargetTargetID]bool{}
-			for _, t := range tabsBefore {
-				known[t.TargetID] = true
-			}
-			for _, t := range tabsAfter {
-				if !known[t.TargetID] {
-					s.claim(t.TargetID)
-					s.setCurrent(t.TargetID)
-					np, err := s.b.PageFromTarget(t.TargetID)
-					if err == nil {
-						_ = np.Timeout(10 * time.Second).WaitLoad()
-						settle(np)
-						info, _ := np.Info()
-						if info != nil {
-							fmt.Fprintf(stdout, "new tab %s (now current): %s\n%s\n", shortID(t.TargetID), info.Title, info.URL)
-						}
-						if actSnap {
-							fmt.Fprintln(stdout)
-							return snapshot(np, snapOpts{max: snapMax})
-						}
+		// A click on target=_blank opens a tab; follow it (not a tab another
+		// session opened meanwhile).
+		if tabsAfter, err := s.tabs(); err == nil {
+			if t := openedTab(tabsBefore, tabsAfter, p.TargetID, "", s.prof.State.Extension); t != nil {
+				s.claim(t.TargetID)
+				s.setCurrent(t.TargetID)
+				np, err := s.b.PageFromTarget(t.TargetID)
+				if err == nil {
+					_ = np.Timeout(10 * time.Second).WaitLoad()
+					settle(np)
+					info, _ := np.Info()
+					if info != nil {
+						fmt.Fprintf(stdout, "new tab %s (now current): %s\n%s\n", shortID(t.TargetID), info.Title, info.URL)
 					}
-					return nil
+					if actSnap {
+						fmt.Fprintln(stdout)
+						return snapshot(np, snapOpts{max: snapMax})
+					}
 				}
+				return nil
 			}
 		}
 		navigated := false
@@ -184,14 +179,22 @@ func scrollIntoView(el *rod.Element) {
 // interactable scrolls the element into view and waits (bounded) until a
 // click would land on it; it returns the point to click.
 func interactable(el *rod.Element) (*proto.Point, error) {
-	deadline := time.Now().Add(3 * time.Second)
+	return interactableUntil(el, time.Now().Add(timeout))
+}
+
+// interactableUntil is interactable bounded by deadline as well as its own
+// three seconds.
+func interactableUntil(el *rod.Element, deadline time.Time) (*proto.Point, error) {
+	if capEnd := time.Now().Add(3 * time.Second); capEnd.Before(deadline) {
+		deadline = capEnd
+	}
 	for {
 		scrollIntoView(el)
 		pt, err := el.Interactable()
 		if err == nil {
 			return pt, nil
 		}
-		if time.Now().After(deadline) {
+		if !time.Now().Before(deadline) {
 			var cov *rod.CoveredError
 			if errors.As(err, &cov) {
 				return nil, fmt.Errorf("element is covered by %s (close the overlay, or use --js to click through)", describe(cov.Element))
@@ -200,19 +203,6 @@ func interactable(el *rod.Element) (*proto.Point, error) {
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-}
-
-// clickAt moves the mouse to the element's point and clicks there, like
-// rod's Element.Click without its animation-frame waits.
-func clickAt(el *rod.Element, pt *proto.Point, btn proto.InputMouseButton, n int) error {
-	if err := el.WaitEnabled(); err != nil {
-		return err
-	}
-	m := el.Page().Mouse
-	if err := m.MoveTo(*pt); err != nil {
-		return err
-	}
-	return m.Click(btn, n)
 }
 
 var (
@@ -242,65 +232,22 @@ var clickCmd = &cobra.Command{
 		if clickObserved() {
 			return runObservedClick(args[0])
 		}
+		at, err := parseAt(clickAt_)
+		if err != nil {
+			return err
+		}
 		return act(func(s *session, p *rod.Page) (string, error) {
 			el, err := element(p, args[0])
 			if err != nil {
 				return "", err
 			}
-			d := describe(el)
-			if clickJS {
-				if _, err := el.Eval(`function () { this.click() }`); err != nil {
-					return "", err
-				}
-				return "clicked (js) " + d, nil
-			}
-			btn, n := proto.InputMouseButtonLeft, 1
-			if clickRight {
-				btn = proto.InputMouseButtonRight
-			}
-			if clickDouble {
-				n = 2
-			}
-			at, err := parseAt(clickAt_)
+			deadline := time.Now().Add(timeout)
+			c, err := prepareClick(s, p, el, at, deadline)
 			if err != nil {
 				return "", err
 			}
-			if s.human() {
-				if _, err := el.Interactable(); err != nil {
-					if _, err := interactable(el); err != nil {
-						return "", err
-					}
-				}
-				if err := s.humanClickAt(p, el, btn, n, at); err != nil {
-					return "", err
-				}
-				return "clicked " + d + atNote(at) + " (human)", nil
-			}
-			pt, err := interactable(el)
-			if err != nil {
-				return "", err
-			}
-			if s.bound(p) {
-				if err := el.WaitEnabled(); err != nil {
-					return "", err
-				}
-				if err := boundClick(p, el, btn, n, at); err != nil {
-					return "", err
-				}
-				return "clicked " + d + atNote(at), nil
-			}
-			if at != nil {
-				x, y, w, h, err := elementBox(el)
-				if err != nil {
-					return "", err
-				}
-				pt = &proto.Point{X: x + w*at[0], Y: y + h*at[1]}
-				d += atNote(at)
-			}
-			if err := clickAt(el, pt, btn, n); err != nil {
-				return "", err
-			}
-			return "clicked " + d, nil
+			msg, _, err := c.dispatch(s, p, deadline)
+			return msg, err
 		})
 	},
 }

@@ -2,6 +2,9 @@ package cmd
 
 import (
 	"testing"
+
+	"github.com/go-rod/rod/lib/proto"
+	"github.com/iamnikolie/oko/internal/chrome"
 )
 
 func TestNormalizeAndMatchMockURL(t *testing.T) {
@@ -50,5 +53,41 @@ func TestBuildMockHeaders(t *testing.T) {
 	hs2 := buildMockHeaders(&mockRule{Body: "hello", Headers: map[string]string{"X-Test": "1", "content-type": "text/html"}})
 	if len(hs2) != 2 {
 		t.Fatalf("explicit content-type duplicated: %+v", hs2)
+	}
+}
+
+func TestMockRulesStayInTheirSession(t *testing.T) {
+	t.Setenv("OKO_HOME", t.TempDir())
+	p, err := chrome.Load("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Save(); err != nil {
+		t.Fatal(err)
+	}
+	a := p.Session("sess-a")
+	a.Own("TABA")
+	a.Tab = "TABA"
+	if err := a.Save(); err != nil {
+		t.Fatal(err)
+	}
+	b := p.Session("sess-b")
+	b.Own("TABB")
+	if err := b.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := withMockStore(p, func(st *mockStore) (bool, error) {
+		st.Rules = []mockRule{{ID: "m1", Session: "sess-a", Pattern: "*/api/*", Status: 500}}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m := &mockDaemon{prof: p, openers: map[proto.TargetTargetID]proto.TargetTargetID{"POPUP": "TABA"}}
+
+	for tab, want := range map[proto.TargetTargetID]bool{"TABA": true, "POPUP": true, "TABB": false, "STRAY": false} {
+		got := m.matchAndRecord(m.tabSessions(tab), "GET", "http://acme.test/api/x") != nil
+		if got != want {
+			t.Errorf("tab %s: matched = %v, want %v", tab, got, want)
+		}
 	}
 }

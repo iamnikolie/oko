@@ -266,14 +266,17 @@ func followPicks(p *chrome.Profile, me string) error {
 // picksHookRun is the UserPromptSubmit / PreInvocation hook: whatever the user
 // picked since the last prompt is printed (or returned as Antigravity's
 // injectSteps JSON when invoked from Antigravity's PreInvocation hook) and
-// marked read. It never starts anything and never fails.
+// marked read. PreInvocation runs before every model call, not once per user
+// message, and whether invocationNum restarts per message is not documented,
+// so picks are injected on whichever call first finds them unread; marking
+// them read keeps them from repeating. It never starts anything and never
+// fails.
 func picksHookRun(in io.Reader) {
 	defer func() { _ = recover() }()
 	var hook struct {
 		SessionID      string `json:"session_id"`
 		ConversationID string `json:"conversationId"`
 		HookEventName  string `json:"hookEventName"`
-		InvocationNum  int    `json:"invocationNum"`
 	}
 	shouldRead := in != os.Stdin
 	if !shouldRead {
@@ -290,10 +293,6 @@ func picksHookRun(in io.Reader) {
 		sessionFlag = hook.SessionID
 	} else if hook.ConversationID != "" {
 		sessionFlag = hook.ConversationID
-	}
-	if antigravity && hook.InvocationNum > 0 {
-		fmt.Fprintln(stdout, "{}")
-		return
 	}
 	me := sessionKey()
 	var buf strings.Builder

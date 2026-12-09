@@ -81,20 +81,12 @@ func TestPicksHookRunAntigravity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// invocationNum > 0 must return empty JSON and NOT consume picks.
 	var buf bytes.Buffer
 	stdout = &buf
-	picksHookRun(strings.NewReader(`{"conversationId":"conv-1","hookEventName":"PreInvocation","invocationNum":1}`))
-	if strings.TrimSpace(buf.String()) != "{}" {
-		t.Fatalf("invocationNum=1 output = %q, want {}", buf.String())
-	}
-	if len(unreadPicks(p, "conv-1")) != 1 {
-		t.Fatal("pick was consumed on invocationNum=1")
-	}
 
-	// invocationNum == 0 must return strict Antigravity injectSteps protojson and consume.
-	buf.Reset()
-	picksHookRun(strings.NewReader(`{"conversationId":"conv-1","hookEventName":"PreInvocation","invocationNum":0}`))
+	// Unread picks are injected on any invocation, not only the first: Antigravity
+	// does not document invocationNum as restarting per user message.
+	picksHookRun(strings.NewReader(`{"conversationId":"conv-1","hookEventName":"PreInvocation","invocationNum":3}`))
 	var resp struct {
 		InjectSteps []struct {
 			SystemMessage struct {
@@ -109,7 +101,7 @@ func TestPicksHookRunAntigravity(t *testing.T) {
 		t.Fatalf("unexpected injectSteps: %+v", resp)
 	}
 
-	// Next invocationNum == 0 with no unread picks returns {}.
+	// Consumed: the next invocation has nothing to inject.
 	buf.Reset()
 	picksHookRun(strings.NewReader(`{"conversationId":"conv-1","hookEventName":"PreInvocation","invocationNum":0}`))
 	if strings.TrimSpace(buf.String()) != "{}" {

@@ -15,7 +15,7 @@ oko console --errors
 oko net --failed
 oko shot                 # prints a PNG path (--diff before.png for pixel diff + changed regions)
 oko check                # layout audit: horizontal overflow, broken images, occluded controls, clipped dialogs
-oko mock '/api/*' --status 500 --body '{"error":"boom"}'   # CDP Fetch fault injection (dedicated profiles)
+oko mock '/api/*' --status 500 --body '{"error":"boom"}'   # CDP Fetch fault injection (dedicated profiles, this session's tabs)
 oko record start / stop -o demo.gif
 oko perf                 # Web Vitals; perf trace | heap | lighthouse
 ```

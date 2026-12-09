@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -60,4 +61,28 @@ func TestShotDiff(t *testing.T) {
 	if strings.Contains(out, "0.00%") {
 		t.Fatalf("expected non-zero diff:\n%s", out)
 	}
+
+	// The new shot never overwrites the baseline it is compared with.
+	orig, err := os.ReadFile(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = oko(t, "!", "shot", "-o", before, "--diff", before)
+	must(t, out, "overwrite the baseline")
+	if now, _ := os.ReadFile(before); !bytes.Equal(now, orig) {
+		t.Fatal("baseline was overwritten")
+	}
+}
+
+// A form control's typed value never becomes its label in the report.
+func TestCheckKeepsValuesOut(t *testing.T) {
+	const secret = "hunter2-do-not-print"
+	oko(t, "open", base+"/check-secret.html")
+	oko(t, "eval", `() => { document.getElementById('pw').value = '`+secret+`'; }`)
+	out := oko(t, "check")
+	must(t, out, "occluded interactive (1)", "input#pw")
+	mustNot(t, out, secret)
+	raw := oko(t, "check", "--json")
+	must(t, raw, `"input#pw"`)
+	mustNot(t, raw, secret)
 }

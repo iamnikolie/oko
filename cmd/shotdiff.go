@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -70,9 +71,9 @@ func compareShotPNG(beforePath string, afterPNG []byte, threshold int) (*shotDif
 		return nil, nil, fmt.Errorf("shot --diff: decode new screenshot: %w", err)
 	}
 
-	bb, ab := beforeImg.Bounds(), afterImg.Bounds()
-	bw, bh := bb.Dx(), bb.Dy()
-	aw, ah := ab.Dx(), ab.Dy()
+	bn, an := toNRGBA(beforeImg), toNRGBA(afterImg)
+	bw, bh := bn.Rect.Dx(), bn.Rect.Dy()
+	aw, ah := an.Rect.Dx(), an.Rect.Dy()
 	w, h := max(bw, aw), max(bh, ah)
 	total := w * h
 
@@ -80,69 +81,59 @@ func compareShotPNG(beforePath string, afterPNG []byte, threshold int) (*shotDif
 	rows := (h + diffTileSize - 1) / diffTileSize
 	tiles := make([]tileBox, cols*rows)
 
-	var diffCanvas *image.RGBA
-	changed := 0
+	// px returns the pixel of one image (nil outside it).
+	px := func(n *image.NRGBA, w, h, x, y int) []uint8 {
+		if x >= w || y >= h {
+			return nil
+		}
+		i := y*n.Stride + x*4
+		return n.Pix[i : i+4 : i+4]
+	}
+	differs := func(pb, pa []uint8) bool {
+		return pb == nil || pa == nil ||
+			absDiff(pb[0], pa[0]) > threshold ||
+			absDiff(pb[1], pa[1]) > threshold ||
+			absDiff(pb[2], pa[2]) > threshold ||
+			absDiff(pb[3], pa[3]) > threshold
+	}
 
+	changed := 0
 	for y := 0; y < h; y++ {
 		ty := y / diffTileSize
 		for x := 0; x < w; x++ {
-			inB := x < bw && y < bh
-			inA := x < aw && y < ah
-			var r1, g1, b1, a1 uint8
-			var r2, g2, b2, a2 uint8
-			if inB {
-				c := color.NRGBAModel.Convert(beforeImg.At(bb.Min.X+x, bb.Min.Y+y)).(color.NRGBA)
-				r1, g1, b1, a1 = c.R, c.G, c.B, c.A
+			if !differs(px(bn, bw, bh, x, y), px(an, aw, ah, x, y)) {
+				continue
 			}
-			if inA {
-				c := color.NRGBAModel.Convert(afterImg.At(ab.Min.X+x, ab.Min.Y+y)).(color.NRGBA)
-				r2, g2, b2, a2 = c.R, c.G, c.B, c.A
+			changed++
+			tb := &tiles[ty*cols+x/diffTileSize]
+			if !tb.dirty {
+				tb.dirty = true
+				tb.minX, tb.maxX = x, x
+				tb.minY, tb.maxY = y, y
+			} else {
+				tb.minX, tb.maxX = min(tb.minX, x), max(tb.maxX, x)
+				tb.minY, tb.maxY = min(tb.minY, y), max(tb.maxY, y)
 			}
-			isDiff := !inB || !inA ||
-				absDiff(r1, r2) > threshold ||
-				absDiff(g1, g2) > threshold ||
-				absDiff(b1, b2) > threshold ||
-				absDiff(a1, a2) > threshold
+			tb.pixels++
+		}
+	}
 
-			if isDiff {
-				if diffCanvas == nil {
-					diffCanvas = image.NewRGBA(image.Rect(0, 0, w, h))
-					// Backfill unchanged pixels already scanned.
-					for py := 0; py <= y; py++ {
-						limitX := w
-						if py == y {
-							limitX = x
-						}
-						for px := 0; px < limitX; px++ {
-							diffCanvas.SetRGBA(px, py, dimPixel(afterImg, ab, beforeImg, bb, px, py))
-						}
-					}
+	// The diff image, only when something changed: the after image dimmed
+	// (the before one where only it has pixels), changed pixels in red.
+	var canvas *image.NRGBA
+	if changed > 0 {
+		canvas = image.NewNRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				pb, pa := px(bn, bw, bh, x, y), px(an, aw, ah, x, y)
+				o := y*canvas.Stride + x*4
+				switch {
+				case differs(pb, pa):
+					canvas.Pix[o], canvas.Pix[o+1], canvas.Pix[o+2] = 255, 48, 48
+				default:
+					canvas.Pix[o], canvas.Pix[o+1], canvas.Pix[o+2] = pa[0]/3, pa[1]/3, pa[2]/3
 				}
-				diffCanvas.SetRGBA(x, y, color.RGBA{R: 255, G: 48, B: 48, A: 255})
-				changed++
-				idx := ty*cols + x/diffTileSize
-				tb := &tiles[idx]
-				if !tb.dirty {
-					tb.dirty = true
-					tb.minX, tb.maxX = x, x
-					tb.minY, tb.maxY = y, y
-				} else {
-					if x < tb.minX {
-						tb.minX = x
-					}
-					if x > tb.maxX {
-						tb.maxX = x
-					}
-					if y < tb.minY {
-						tb.minY = y
-					}
-					if y > tb.maxY {
-						tb.maxY = y
-					}
-				}
-				tb.pixels++
-			} else if diffCanvas != nil {
-				diffCanvas.SetRGBA(x, y, color.RGBA{R: r2 / 3, G: g2 / 3, B: b2 / 3, A: 255})
+				canvas.Pix[o+3] = 255
 			}
 		}
 	}
@@ -173,21 +164,50 @@ func compareShotPNG(beforePath string, afterPNG []byte, threshold int) (*shotDif
 	res.Regions = regions
 
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, diffCanvas); err != nil {
+	if err := png.Encode(&buf, canvas); err != nil {
 		return nil, nil, fmt.Errorf("shot --diff: encode diff png: %w", err)
 	}
 	return res, buf.Bytes(), nil
 }
 
-func dimPixel(afterImg image.Image, ab image.Rectangle, beforeImg image.Image, bb image.Rectangle, x, y int) color.RGBA {
-	var c color.NRGBA
-	switch {
-	case x < ab.Dx() && y < ab.Dy():
-		c = color.NRGBAModel.Convert(afterImg.At(ab.Min.X+x, ab.Min.Y+y)).(color.NRGBA)
-	case x < bb.Dx() && y < bb.Dy():
-		c = color.NRGBAModel.Convert(beforeImg.At(bb.Min.X+x, bb.Min.Y+y)).(color.NRGBA)
+// toNRGBA returns img as non-premultiplied RGBA at origin (0,0), reading
+// the pixel buffers of the decoder's usual types directly instead of one
+// interface call and conversion per pixel.
+func toNRGBA(img image.Image) *image.NRGBA {
+	r := img.Bounds()
+	if n, ok := img.(*image.NRGBA); ok && r.Min == (image.Point{}) {
+		return n
 	}
-	return color.RGBA{R: c.R / 3, G: c.G / 3, B: c.B / 3, A: 255}
+	out := image.NewNRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	switch src := img.(type) {
+	case *image.RGBA:
+		for y := 0; y < r.Dy(); y++ {
+			si := src.PixOffset(r.Min.X, r.Min.Y+y)
+			di := y * out.Stride
+			for x := 0; x < r.Dx(); x++ {
+				cr, cg, cb, ca := src.Pix[si], src.Pix[si+1], src.Pix[si+2], src.Pix[si+3]
+				if ca != 0 && ca != 255 {
+					cr = uint8(uint16(cr) * 255 / uint16(ca))
+					cg = uint8(uint16(cg) * 255 / uint16(ca))
+					cb = uint8(uint16(cb) * 255 / uint16(ca))
+				}
+				out.Pix[di], out.Pix[di+1], out.Pix[di+2], out.Pix[di+3] = cr, cg, cb, ca
+				si += 4
+				di += 4
+			}
+		}
+	case *image.NRGBA:
+		for y := 0; y < r.Dy(); y++ {
+			copy(out.Pix[y*out.Stride:y*out.Stride+r.Dx()*4], src.Pix[src.PixOffset(r.Min.X, r.Min.Y+y):])
+		}
+	default:
+		for y := 0; y < r.Dy(); y++ {
+			for x := 0; x < r.Dx(); x++ {
+				out.SetNRGBA(x, y, color.NRGBAModel.Convert(img.At(r.Min.X+x, r.Min.Y+y)).(color.NRGBA))
+			}
+		}
+	}
+	return out
 }
 
 func absDiff(a, b uint8) int {
@@ -264,6 +284,46 @@ func mergeDirtyTiles(tiles []tileBox, cols, rows int) []diffRegion {
 		return out[i].X < out[j].X
 	})
 	return out
+}
+
+// checkDiffPaths refuses a --diff baseline that the new shot or its .diff.png
+// would overwrite before (or while) it is read, aliases included.
+func checkDiffPaths(baseline, out string) error {
+	abs, err := filepath.Abs(out)
+	if err != nil {
+		return err
+	}
+	for _, p := range []string{abs, diffOutPath(abs)} {
+		if samePath(baseline, p) {
+			return fmt.Errorf("shot --diff: %s would overwrite the baseline %s; write the new shot elsewhere (-o)", p, baseline)
+		}
+	}
+	return nil
+}
+
+// samePath reports whether a and b name the same file: the same file on disk
+// when both exist, else the same cleaned path with symlinks resolved.
+func samePath(a, b string) bool {
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	if errA == nil && errB == nil {
+		return os.SameFile(fa, fb)
+	}
+	return resolvedPath(a) == resolvedPath(b)
+}
+
+func resolvedPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	if r, err := filepath.EvalSymlinks(abs); err == nil {
+		return r
+	}
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		return filepath.Join(dir, filepath.Base(abs))
+	}
+	return abs
 }
 
 func diffOutPath(shotPath string) string {

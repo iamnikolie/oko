@@ -44,7 +44,7 @@ Which one: **understand** a page → `read`; **act** on it → `snap` (refs);
 | `oko read [target]` | **the page's substance as markdown** — start here to understand a page. Main content only (main/article/densest block; nav, header, footer, sidebars, buttons, floating layers, related-post cards dropped), headings, lists, code, tables incl. ARIA grids (rowspan expanded), field values; cards/stat tiles compacted to one line (`Orders pending · 1 \| Paid · 0`). `--full` whole page, `--links all\|none` (default: external + title-like links, tracking queries trimmed), `--rows N` per table (50), `--images`, `--max` chars (20000). No model involved |
 | `oko text [target]` | raw readable text of page/element (`--max` chars, default 8000) |
 | `oko html [target]` | outerHTML (`--max` bytes) |
-| `oko shot [target]` | PNG → prints path; Read it to look. `--full` whole page, `-o file`, `--diff before.png` pixel diff % + changed bounding boxes + `.diff.png` (`--threshold 8`) |
+| `oko shot [target]` | PNG → prints path; Read it to look. `--full` whole page, `-o file`, `--diff before.png` pixel diff % + changed bounding boxes + `.diff.png` (`--threshold 8`; refuses an `-o` that would overwrite the baseline) |
 | `oko check` | layout audit without screenshots: horizontal overflow + offenders, broken `<img>`, occluded interactive elements, clipped open dialogs (`--fail` exits non-zero on issues) |
 | `oko eval '<js>'` | expression, statements, or function (`() => …`, `async () => …`); promises awaited; DOM nodes print as HTML. `--on <target>` passes the element: `oko eval 'el => el.value' --on e7` |
 
@@ -103,12 +103,17 @@ oko click e12 --wait-gone '#edit-dialog' --timeout 5s
 oko click e12 --trace --wait-text 'Saved' --timeout 5s
 ```
 
-At most one click is sent; one `--timeout` covers target resolution, dispatch and waiting.
-Observation is armed before input (excluding historical console errors and earlier transient
-text, catching transient post-click text). `--trace` reports fetch/XHR method, URL, status,
+At most one click is sent; one `--timeout` covers target resolution, readiness (a disabled
+target waits only until then), dispatch and waiting. Observation is armed before input
+(excluding historical console errors and earlier transient text, catching transient post-click
+text). `--wait-text` counts rendered text only (hidden elements do not match); when the text
+is already on the page before the click (a stale "Saved" toast), only a fresh appearance
+counts. `--wait-url` also matches a tab the click opened (`target=_blank`), which then becomes
+current. `--trace` reports fetch/XHR and document (form POST, navigation) method, URL, status,
 error or `pending` (no headers/bodies) and new console errors/exceptions observed during the
 action. Specify at most one `--wait-*` flag. An HTTP error is reported as evidence and does
-not by itself fail `--trace`.
+not by itself fail `--trace`. With `--json`, dialogs answered during the click are in the
+report's `dialogs`, so stdout is one JSON object.
 
 Success example:
 
@@ -212,10 +217,13 @@ oko net --failed               # HTTP >= 400 and network errors
 oko net --reload --body --filter /api   # reload, capture live with methods + response bodies
 oko net --live 15s --failed    # capture whatever happens for 15s
 oko check [--fail]             # layout audit: horizontal overflow, broken images, occluded controls, clipped dialogs
-oko mock '/api/orders*' --status 500 --body '{"error":"boom"}'  # intercept & mock (dedicated profiles only)
+oko mock '/api/orders*' --status 500 --body '{"error":"boom"}'  # intercept & mock (dedicated profiles only; --status 100..599)
 oko mock '/api/slow' --delay 2s --times 1   # delay or limit matches (--abort failed|timedout|offline)
 oko mock ls | rm <id> | clear [--all]       # clears automatically on 'oko done' or 'oko down'
 ```
+
+A mock belongs to the session that made it: it applies to that session's tabs and the tabs
+they open, never to another session's tabs on the same profile.
 
 `net` without `--reload/--live` reads the page's Resource Timing history: no
 methods, and cross-origin statuses can read `-`.

@@ -131,3 +131,31 @@ func TestCompareShotPNGRegionsAndResize(t *testing.T) {
 		t.Fatalf("unexpected format:\n%s", out)
 	}
 }
+
+func TestCheckDiffPaths(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.png")
+	if err := os.WriteFile(base, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.png")
+	if err := os.Symlink(base, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{base, link, filepath.Join(dir, ".", "base.png")} {
+		if err := checkDiffPaths(base, out); err == nil {
+			t.Errorf("out %s: want refusal", out)
+		}
+	}
+	// The new shot's .diff.png would land on the baseline.
+	diffBase := filepath.Join(dir, "a.diff.png")
+	if err := os.WriteFile(diffBase, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDiffPaths(diffBase, filepath.Join(dir, "a.png")); err == nil {
+		t.Error("diff output over baseline: want refusal")
+	}
+	if err := checkDiffPaths(base, filepath.Join(dir, "after.png")); err != nil {
+		t.Errorf("distinct paths refused: %v", err)
+	}
+}

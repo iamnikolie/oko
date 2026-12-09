@@ -391,6 +391,16 @@ var shotCmd = &cobra.Command{
 	Short: "Screenshot the viewport, the full page, or one element; prints the file path",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if shotDiff != "" {
+			if _, err := os.Stat(shotDiff); err != nil {
+				return fmt.Errorf("shot --diff: %w", err)
+			}
+			if shotOut != "" {
+				if err := checkDiffPaths(shotDiff, shotOut); err != nil {
+					return err
+				}
+			}
+		}
 		return run(func(s *session) error {
 			p, err := s.page()
 			if err != nil {

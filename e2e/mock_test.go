@@ -15,6 +15,15 @@ func TestMockRequests(t *testing.T) {
 	res := oko(t, "eval", `() => window.runFetch('/api/teapot')`)
 	must(t, res, `"status": 418`, `teapot`)
 
+	// Another session's tab on the same profile is not mocked.
+	defer oko(t, "--session", "mock-other", "done")
+	oko(t, "--session", "mock-other", "open", base+"/mock.html")
+	other := oko(t, "--session", "mock-other", "eval", `() => window.runFetch('/api/teapot')`)
+	must(t, other, `"status": 404`)
+
+	// Invalid statuses are refused up front.
+	must(t, oko(t, "!", "mock", "/api/bad", "--status", "42"), "invalid --status")
+
 	ls := oko(t, "mock", "ls")
 	must(t, ls, "*/api/teapot", "hits=1")
 

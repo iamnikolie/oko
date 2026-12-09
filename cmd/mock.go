@@ -27,7 +27,9 @@ import (
 // 'oko mock' runs a lightweight per-profile CDP Fetch interceptor ('oko _mock')
 // on dedicated Chrome profiles (never on extension profiles). It starts only
 // when rules exist, stops when the last rule is cleared or Chrome exits, and
-// clears a session's rules automatically on 'oko done'.
+// clears a session's rules automatically on 'oko done'. A rule belongs to the
+// session that made it and applies only to that session's tabs (owned or
+// current) and the tabs they open, never to another session's.
 
 type mockRule struct {
 	ID          string            `json:"id"`
@@ -68,8 +70,18 @@ func mockAlive(p *chrome.Profile) bool {
 }
 
 func stopMockHelper(p *chrome.Profile) {
-	chrome.SignalOwned(mockRecordPath(p), syscall.SIGTERM)
+	stopMockHelperWait(p)
 	_ = os.Remove(mockRulesPath(p))
+}
+
+// stopMockHelperWait stops the interceptor and waits (up to 3s) until it has
+// let go of the browser, so a request sent right after is not intercepted.
+func stopMockHelperWait(p *chrome.Profile) {
+	if chrome.SignalOwned(mockRecordPath(p), syscall.SIGTERM) {
+		for i := 0; i < 30 && mockAlive(p); i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
 	_ = os.Remove(mockReadyPath(p))
 }
 
@@ -149,8 +161,7 @@ func clearSessionMocks(p *chrome.Profile, key string) {
 		return
 	}
 	if len(st.Rules) == 0 {
-		chrome.SignalOwned(mockRecordPath(p), syscall.SIGTERM)
-		_ = os.Remove(mockReadyPath(p))
+		stopMockHelperWait(p)
 		return
 	}
 	chrome.SignalOwned(mockRecordPath(p), syscall.SIGUSR1)
@@ -221,12 +232,15 @@ func newMockID() string {
 	return "m" + hex.EncodeToString(b[:])[:6]
 }
 
-// ensureMockHelper ensures oko _mock is running for p and has applied generation wantGen.
+// ensureMockHelper ensures oko _mock is running for p and has applied
+// generation wantGen. A helper that exits meanwhile (the last rule of another
+// session was just cleared) is started again.
 func ensureMockHelper(p *chrome.Profile, wantGen int64) error {
 	if p.State.Extension {
 		return errExtUnsupported("request mocking")
 	}
-	if !mockAlive(p) {
+	var spawned time.Time
+	spawn := func() error {
 		self, err := os.Executable()
 		if err != nil {
 			return err
@@ -244,13 +258,25 @@ func ensureMockHelper(p *chrome.Profile, wantGen int64) error {
 			return err
 		}
 		go func() { _ = c.Wait() }()
-	} else {
+		spawned = time.Now()
+		return nil
+	}
+	if mockAlive(p) {
 		chrome.SignalOwned(mockRecordPath(p), syscall.SIGUSR1)
+	} else if err := spawn(); err != nil {
+		return err
 	}
 	for i := 0; i < 60; i++ {
 		if raw, err := os.ReadFile(mockReadyPath(p)); err == nil {
 			if got, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64); err == nil && got >= wantGen {
 				return nil
+			}
+		}
+		// A fresh helper takes its lock first thing; give it that long
+		// before deciding it is gone.
+		if time.Since(spawned) > 1500*time.Millisecond && !mockAlive(p) {
+			if err := spawn(); err != nil {
+				return err
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -268,8 +294,64 @@ type mockDaemon struct {
 	mu      sync.Mutex
 	targets map[proto.TargetSessionID]*cdpTarget
 	byTab   map[proto.TargetTargetID]*cdpTarget
+	openers map[proto.TargetTargetID]proto.TargetTargetID
 	store   mockStore
 	applied int64
+
+	// Which session owns or uses each tab, read from the profile's session
+	// files at most every mockOwnersTTL.
+	ownMu   sync.Mutex
+	ownAt   time.Time
+	owners  map[string]string
+	current map[string][]string
+}
+
+const mockOwnersTTL = 250 * time.Millisecond
+
+func (m *mockDaemon) refreshOwners(force bool) {
+	m.ownMu.Lock()
+	defer m.ownMu.Unlock()
+	if !force && time.Since(m.ownAt) < mockOwnersTTL {
+		return
+	}
+	if force && time.Since(m.ownAt) < 50*time.Millisecond {
+		return
+	}
+	m.owners, m.current = m.prof.Owners(), m.prof.Current()
+	m.ownAt = time.Now()
+}
+
+// tabSessions lists the sessions a tab's requests belong to: its owner, the
+// sessions using it as their current tab, and those of the tab that opened it.
+func (m *mockDaemon) tabSessions(tab proto.TargetTargetID) map[string]bool {
+	lookup := func() map[string]bool {
+		m.mu.Lock()
+		opener := m.openers[tab]
+		m.mu.Unlock()
+		m.ownMu.Lock()
+		defer m.ownMu.Unlock()
+		out := map[string]bool{}
+		for _, id := range []proto.TargetTargetID{tab, opener} {
+			if id == "" {
+				continue
+			}
+			if k := m.owners[string(id)]; k != "" {
+				out[k] = true
+			}
+			for _, k := range m.current[string(id)] {
+				out[k] = true
+			}
+		}
+		return out
+	}
+	m.refreshOwners(false)
+	keys := lookup()
+	if len(keys) == 0 {
+		// A tab claimed a moment ago may not be in the cached view yet.
+		m.refreshOwners(true)
+		keys = lookup()
+	}
+	return keys
 }
 
 func (m *mockDaemon) reload() bool {
@@ -335,7 +417,8 @@ func (m *mockDaemon) enableFetch(t *cdpTarget, patterns []*proto.FetchRequestPat
 }
 
 func (m *mockDaemon) disableFetch(t *cdpTarget) {
-	ctx, cancel := context.WithTimeout(m.ctx, 3*time.Second)
+	// Also called on the way out, after m.ctx is cancelled.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	tc := &cdpTarget{b: t.b, ctx: ctx, sid: t.sid, tab: t.tab}
 	_ = (proto.FetchDisable{}).Call(tc)
@@ -346,6 +429,9 @@ func (m *mockDaemon) attach(info *proto.TargetTargetInfo) {
 		return
 	}
 	m.mu.Lock()
+	if info.OpenerID != "" {
+		m.openers[info.TargetID] = info.OpenerID
+	}
 	if _, ok := m.byTab[info.TargetID]; ok {
 		m.mu.Unlock()
 		return
@@ -379,6 +465,7 @@ func (m *mockDaemon) detach(sid proto.TargetSessionID, tab proto.TargetTargetID)
 		}
 	}
 	if tab != "" {
+		delete(m.openers, tab)
 		if t, ok := m.byTab[tab]; ok {
 			delete(m.byTab, tab)
 			delete(m.targets, t.sid)
@@ -386,11 +473,14 @@ func (m *mockDaemon) detach(sid proto.TargetSessionID, tab proto.TargetTargetID)
 	}
 }
 
-func (m *mockDaemon) matchAndRecord(method, url string) *mockRule {
+func (m *mockDaemon) matchAndRecord(sessions map[string]bool, method, url string) *mockRule {
 	var matched *mockRule
 	_, _ = withMockStore(m.prof, func(st *mockStore) (bool, error) {
 		for i := range st.Rules {
 			r := &st.Rules[i]
+			if !sessions[r.Session] {
+				continue
+			}
 			if r.Times > 0 && r.Hits >= r.Times {
 				continue
 			}
@@ -411,7 +501,7 @@ func (m *mockDaemon) matchAndRecord(method, url string) *mockRule {
 }
 
 func (m *mockDaemon) handlePaused(t *cdpTarget, e proto.FetchRequestPaused) {
-	rule := m.matchAndRecord(e.Request.Method, e.Request.URL)
+	rule := m.matchAndRecord(m.tabSessions(t.tab), e.Request.Method, e.Request.URL)
 	if rule == nil {
 		ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
 		defer cancel()
@@ -613,6 +703,7 @@ var mockHelperCmd = &cobra.Command{
 			ctx:     ctx,
 			targets: map[proto.TargetSessionID]*cdpTarget{},
 			byTab:   map[proto.TargetTargetID]*cdpTarget{},
+			openers: map[proto.TargetTargetID]proto.TargetTargetID{},
 			applied: -1,
 		}
 		err = d.run(reloadCh)
@@ -662,8 +753,9 @@ var mockCmd = &cobra.Command{
 	Use:   "mock [pattern]",
 	Short: "Intercept and mock HTTP requests in dedicated profiles (status, body, delay, abort)",
 	Long: "Intercepts matching network requests via CDP Fetch on a dedicated Chrome profile\n" +
-		"(not supported on extension profiles). Rules clear automatically on 'oko done'\n" +
-		"or 'oko down'.\n\n" +
+		"(not supported on extension profiles). A rule applies only to this session's\n" +
+		"tabs and the tabs they open. Rules clear automatically on 'oko done' or\n" +
+		"'oko down'.\n\n" +
 		"  oko mock                                    list active mocks\n" +
 		"  oko mock '/api/orders*' --status 500        return HTTP 500\n" +
 		"  oko mock '/api/items' --body '[]' --delay 2s\n" +
@@ -704,8 +796,8 @@ var mockCmd = &cobra.Command{
 			hdrs[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 		status := mockStatus
-		if status == 0 && mockAbort == "" {
-			status = 200
+		if mockAbort == "" && (status < 100 || status > 599) {
+			return fmt.Errorf("invalid --status %d (100..599)", status)
 		}
 		rule := mockRule{
 			ID:          newMockID(),
@@ -733,6 +825,20 @@ var mockCmd = &cobra.Command{
 				return err
 			}
 			if err := ensureMockHelper(s.prof, st.Gen); err != nil {
+				// Not active, so not kept: drop the rule again.
+				left, _ := withMockStore(s.prof, func(st *mockStore) (bool, error) {
+					for i, r := range st.Rules {
+						if r.ID == rule.ID {
+							st.Rules = append(st.Rules[:i], st.Rules[i+1:]...)
+							st.Gen++
+							return true, nil
+						}
+					}
+					return false, nil
+				})
+				if len(left.Rules) == 0 {
+					stopMockHelperWait(s.prof)
+				}
 				return err
 			}
 			if jsonOutput {
@@ -812,8 +918,7 @@ var mockRmCmd = &cobra.Command{
 			return fmt.Errorf("no mock rule %q (see 'oko mock ls')", id)
 		}
 		if len(st.Rules) == 0 {
-			chrome.SignalOwned(mockRecordPath(p), syscall.SIGTERM)
-			_ = os.Remove(mockReadyPath(p))
+			stopMockHelperWait(p)
 		} else if mockAlive(p) {
 			_ = ensureMockHelper(p, st.Gen)
 		}
@@ -860,8 +965,7 @@ var mockClearCmd = &cobra.Command{
 			return nil
 		}
 		if len(st.Rules) == 0 {
-			chrome.SignalOwned(mockRecordPath(p), syscall.SIGTERM)
-			_ = os.Remove(mockReadyPath(p))
+			stopMockHelperWait(p)
 		} else if mockAlive(p) {
 			_ = ensureMockHelper(p, st.Gen)
 		}

@@ -166,3 +166,46 @@ func TestFormatClickOutcome(t *testing.T) {
 		}
 	}
 }
+
+func TestClickTracerDocumentsAndOrphans(t *testing.T) {
+	tr := &clickTracer{reqs: map[proto.NetworkRequestID]*tracedReq{}, armed: true}
+	// A response to a request sent before arming has no tracked start: dropped.
+	feedEvent(t, tr, "Network.responseReceived", proto.NetworkResponseReceived{
+		RequestID: "pre",
+		Type:      proto.NetworkResourceTypeFetch,
+		Response:  &proto.NetworkResponse{Status: 200, URL: "http://acme.test/api/earlier"},
+	})
+	// A form POST answered by a document is traced.
+	feedEvent(t, tr, "Network.requestWillBeSent", proto.NetworkRequestWillBeSent{
+		RequestID: "doc",
+		Type:      proto.NetworkResourceTypeDocument,
+		Request:   &proto.NetworkRequest{Method: "POST", URL: "http://acme.test/form"},
+	})
+	feedEvent(t, tr, "Network.responseReceived", proto.NetworkResponseReceived{
+		RequestID: "doc",
+		Type:      proto.NetworkResourceTypeDocument,
+		Response:  &proto.NetworkResponse{Status: 422, URL: "http://acme.test/form"},
+	})
+	if len(tr.order) != 1 {
+		t.Fatalf("traced %d requests, want only the document POST", len(tr.order))
+	}
+	got := tr.reqs["doc"].req
+	if got.Method != "POST" || got.Status != 422 || got.Type != "document" {
+		t.Fatalf("document request = %+v", got)
+	}
+}
+
+func TestOpenedTab(t *testing.T) {
+	before := []*proto.TargetTargetInfo{{TargetID: "A"}}
+	after := []*proto.TargetTargetInfo{{TargetID: "A"}, {TargetID: "OTHER"}, {TargetID: "POP", OpenerID: "A"}}
+	if got := openedTab(before, after, "A", "", false); got == nil || got.TargetID != "POP" {
+		t.Fatalf("opened = %+v, want POP", got)
+	}
+	unrelated := []*proto.TargetTargetInfo{{TargetID: "A"}, {TargetID: "OTHER"}}
+	if got := openedTab(before, unrelated, "A", "", false); got != nil {
+		t.Fatalf("followed unrelated tab %s", got.TargetID)
+	}
+	if got := openedTab(before, unrelated, "A", "", true); got == nil || got.TargetID != "OTHER" {
+		t.Fatalf("no-opener bridge: got %+v, want OTHER", got)
+	}
+}

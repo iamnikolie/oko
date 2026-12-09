@@ -15,8 +15,21 @@ function () {
     return s;
   };
 
+  // A diagnostic label never reads a form control's current value: an
+  // occluded password field would put the password into the report.
+  const isField = (el) => el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT';
   const labelOf = (el) => {
-    const t = (el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('alt') || el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim();
+    let t = el.getAttribute('aria-label') || '';
+    if (!t) {
+      const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+      t = ids.map((id) => { const n = document.getElementById(id); return n ? n.innerText || '' : ''; }).join(' ');
+    }
+    if (!t && el.labels && el.labels.length) {
+      t = Array.from(el.labels).map((lb) => lb.innerText || '').join(' ');
+    }
+    if (!t && !isField(el)) t = el.innerText || '';
+    if (!t) t = el.getAttribute('alt') || el.getAttribute('placeholder') || el.getAttribute('title') || '';
+    t = t.replace(/\s+/g, ' ').trim();
     return t.length > 60 ? t.slice(0, 59) + '…' : t;
   };
 

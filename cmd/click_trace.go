@@ -81,55 +81,72 @@ type clickOutcomeReport struct {
 	Changes     []string                `json:"changes,omitempty"`
 	ChangeNote  string                  `json:"change_note,omitempty"`
 	Trace       *clickTraceReport       `json:"trace,omitempty"`
+	Dialogs     []string                `json:"dialogs,omitempty"`
 	Error       string                  `json:"error,omitempty"`
 }
 
 // clickTextWatchJS observes DOM mutations after arming so transient text that
 // appears inside a click handler and disappears before settle is still caught.
-// It is installed right before dispatch so earlier transient text never matches.
+// Only rendered text counts: an added element's innerText (hidden descendants
+// excluded) or a text node whose parent is shown. When the text is already on
+// the page before the click (a stale "Saved" toast), only a fresh appearance
+// counts, not the old one still standing.
 const clickTextWatchJS = `function (needle) {
   const want = String(needle || '').toLowerCase();
-  window.__okoWaitTextHit = false;
   if (window.__okoWaitTextObs) {
     try { window.__okoWaitTextObs.disconnect(); } catch (e) {}
   }
   const has = (s) => typeof s === 'string' && s.toLowerCase().includes(want);
-  const checkBody = () => {
-    if (document.body && has(document.body.innerText || '')) {
-      window.__okoWaitTextHit = true;
-    }
-  };
-  const nodeVisible = (n) => {
-    const el = n && n.nodeType === 1 ? n : (n && n.parentElement);
-    if (!el || !el.isConnected) return true;
+  const bodyHas = () => !!document.body && has(document.body.innerText || '');
+  const shown = (el) => {
+    if (!el || !el.isConnected) return false;
+    if (el.checkVisibility) return el.checkVisibility({ visibilityProperty: true });
     const cs = getComputedStyle(el);
     return cs.display !== 'none' && cs.visibility !== 'hidden';
   };
+  const rendered = (n) => {
+    if (!n) return '';
+    if (n.nodeType === 1) return shown(n) ? (n.innerText || '') : '';
+    if (n.nodeType === 3) return shown(n.parentElement) ? (n.nodeValue || '') : '';
+    return '';
+  };
+  const pre = bodyHas();
+  window.__okoWaitTextPre = pre;
+  window.__okoWaitTextHit = false;
   const obs = new MutationObserver((ms) => {
     if (window.__okoWaitTextHit) return;
     for (const m of ms) {
-      if (m.type === 'characterData') {
-        if ((has(m.target && m.target.nodeValue) || has(m.oldValue)) && nodeVisible(m.target)) {
-          window.__okoWaitTextHit = true;
-          return;
-        }
+      if (m.type === 'characterData' && has(rendered(m.target))) {
+        window.__okoWaitTextHit = true;
+        return;
       }
-      if (m.addedNodes) {
+      if (m.type === 'childList') {
         for (const n of m.addedNodes) {
-          if (has(n.textContent) && nodeVisible(n)) {
+          if (has(rendered(n))) {
             window.__okoWaitTextHit = true;
             return;
           }
         }
       }
     }
-    checkBody();
+    if (!pre && bodyHas()) window.__okoWaitTextHit = true;
   });
-  obs.observe(document, { subtree: true, childList: true, characterData: true, characterDataOldValue: true, attributes: true });
+  obs.observe(document, { subtree: true, childList: true, characterData: true, attributes: !pre });
   window.__okoWaitTextObs = obs;
 }`
 
-// clickTracer collects fetch/XHR activity and new console errors/exceptions on
+// clickTextUnwatchJS disconnects the watcher so it does not outlive the command.
+const clickTextUnwatchJS = `() => {
+  const o = window.__okoWaitTextObs;
+  if (o) { o.disconnect(); window.__okoWaitTextObs = null; }
+}`
+
+// clickTextSeenJS is the --wait-text check: a hit seen by the watcher, or,
+// unless the text stood on the page before the click, the text on the page now.
+const clickTextSeenJS = `(t) => window.__okoWaitTextHit === true ||
+  (window.__okoWaitTextPre !== true && !!document.body && document.body.innerText.toLowerCase().includes(String(t).toLowerCase()))`
+
+// clickTracer collects fetch/XHR/document requests and new console errors/exceptions on
 // one tab session starting only after arm() is called (excluding history).
 type clickTracer struct {
 	b       *rod.Browser
@@ -224,8 +241,10 @@ func (t *clickTracer) stop() *clickTraceReport {
 	}
 }
 
-func isFetchOrXHR(rt proto.NetworkResourceType) bool {
-	return rt == proto.NetworkResourceTypeFetch || rt == proto.NetworkResourceTypeXHR
+// isTraced keeps what a click's outcome hangs on: fetch/XHR calls and
+// document loads (a form POST answered with 422, a navigation), not assets.
+func isTraced(rt proto.NetworkResourceType) bool {
+	return rt == proto.NetworkResourceTypeFetch || rt == proto.NetworkResourceTypeXHR || rt == proto.NetworkResourceTypeDocument
 }
 
 func (t *clickTracer) handleEvent(method string, load func(proto.Event) bool) {
@@ -239,7 +258,7 @@ func (t *clickTracer) handleEvent(method string, load func(proto.Event) bool) {
 	switch method {
 	case "Network.requestWillBeSent":
 		var e proto.NetworkRequestWillBeSent
-		if !load(&e) || e.Request == nil || !isFetchOrXHR(e.Type) {
+		if !load(&e) || e.Request == nil || !isTraced(e.Type) {
 			return
 		}
 		t.mu.Lock()
@@ -266,21 +285,12 @@ func (t *clickTracer) handleEvent(method string, load func(proto.Event) bool) {
 			return
 		}
 		t.mu.Lock()
+		// A response to a request sent before arming has no tracked start
+		// (no method, not this click's): leave it out.
 		if tr := t.reqs[e.RequestID]; tr != nil {
 			tr.req.Status = e.Response.Status
 			if e.Type != "" {
 				tr.req.Type = strings.ToLower(string(e.Type))
-			}
-		} else if isFetchOrXHR(e.Type) {
-			t.order = append(t.order, e.RequestID)
-			t.reqs[e.RequestID] = &tracedReq{
-				req: clickTraceRequest{
-					URL:    e.Response.URL,
-					Type:   strings.ToLower(string(e.Type)),
-					State:  "pending",
-					Status: e.Response.Status,
-				},
-				started: time.Now(),
 			}
 		}
 		t.mu.Unlock()
@@ -371,47 +381,49 @@ func clickObserved() bool {
 	return clickTrace || clickWaitText != "" || clickWaitGone != "" || clickWaitURL != ""
 }
 
+// clickGrace keeps the browser connection open past --timeout so a click that
+// ran out of time can still report what it saw. The command's own steps are
+// bounded by the --timeout deadline, not by this.
+const clickGrace = 4 * time.Second
+
 // runObservedClick executes 'oko click' when --trace and/or one --wait-* flag
-// is set. It sends at most one click, shares one overall timeout across target
-// resolution, dispatch, and waiting, and retains a partial report on timeout.
+// is set. It sends at most one click, shares one --timeout deadline across
+// target resolution, readiness, dispatch and waiting, and keeps a partial
+// report on timeout.
 func runObservedClick(target string) error {
-	start := time.Now()
-	overallDeadline := start.Add(timeout)
+	budget := timeout
+	deadline := time.Now().Add(budget)
 
 	expSpec, err := resolveClickExpectation(clickWaitText, clickWaitGone, clickWaitURL)
 	if err != nil {
-		rep := clickOutcomeReport{Dispatch: "unsent", Error: err.Error()}
+		rep := clickOutcomeReport{Dispatch: dispatchUnsent.String(), Error: err.Error()}
 		emitClickOutcome(&rep, nil, false)
 		return err
 	}
 	at, err := parseAt(clickAt_)
 	if err != nil {
-		rep := clickOutcomeReport{Dispatch: "unsent", Error: err.Error()}
+		rep := clickOutcomeReport{Dispatch: dispatchUnsent.String(), Error: err.Error()}
 		emitClickOutcome(&rep, nil, false)
 		return err
 	}
 
-	// Give the outer browser connection a small post-deadline grace window so
-	// that when overallDeadline expires we can still capture the partial
-	// snapshot/signals/trace before exiting nonzero.
-	savedTimeout := timeout
-	timeout = savedTimeout + 4*time.Second
-	defer func() { timeout = savedTimeout }()
-
-	var rep clickOutcomeReport
-	rep.Dispatch = "unsent"
+	rep := clickOutcomeReport{Dispatch: dispatchUnsent.String()}
 	if expSpec.kind != "" {
 		rep.Expectation = &clickExpectationReport{Kind: expSpec.kind, Value: expSpec.value, Status: "skipped"}
 	}
 
-	var retErr error
-	runErr := run(func(s *session) error {
+	return runGrace(clickGrace, func(s *session) error {
+		// fail reports what is known so far and ends the command with err.
+		fail := func(err error) error {
+			rep.Error = err.Error()
+			rep.Dialogs = s.takeNotes()
+			emitClickOutcome(&rep, nil, false)
+			return err
+		}
 		s.writes = true
 		p, err := s.page()
 		if err != nil {
-			rep.Error = err.Error()
-			emitClickOutcome(&rep, nil, false)
-			return err
+			return fail(err)
 		}
 		before, _ := p.Info()
 		tabsBefore, _ := s.tabs()
@@ -419,191 +431,109 @@ func runObservedClick(target string) error {
 		if s.human() && s.inPageSelects(p) {
 			_, _ = proto.RuntimeEvaluate{Expression: selectDocJS}.Call(p)
 		}
-
 		if !actSnap && !noDiff {
 			_, _ = takeSnapshot(p, snapOpts{}, false)
 			_, _ = p.Eval(chrome.LiveWatchJS)
 		}
 
-		// Resolve target and readiness BEFORE arming and dispatch, bounded by
-		// overallDeadline so any failure here is unambiguously dispatch=unsent.
-		if time.Now().After(overallDeadline) {
-			err := fmt.Errorf("timed out after %s before dispatch", savedTimeout)
-			rep.Error = err.Error()
-			emitClickOutcome(&rep, nil, false)
-			return err
+		// Resolve and ready the target before arming anything, so a failure
+		// here is unambiguously dispatch=unsent.
+		if _, err := remaining(deadline); err != nil {
+			return fail(errBeforeDispatch(budget, err))
 		}
 		el, err := element(p, target)
 		if err != nil {
-			rep.Error = err.Error()
-			emitClickOutcome(&rep, nil, false)
-			return err
+			return fail(err)
 		}
-		d := describe(el)
-		btn, n := proto.InputMouseButtonLeft, 1
-		if clickRight {
-			btn = proto.InputMouseButtonRight
-		}
-		if clickDouble {
-			n = 2
-		}
-
-		var pt *proto.Point
-		if !clickJS {
-			pt, err = interactableUntil(el, overallDeadline)
-			if err != nil {
-				rep.Error = err.Error()
-				emitClickOutcome(&rep, nil, false)
-				return err
+		plan, err := prepareClick(s, p, el, at, deadline)
+		if err != nil {
+			if !time.Now().Before(deadline) {
+				err = errBeforeDispatch(budget, err)
 			}
-			if !s.human() && !s.bound(p) {
-				if at != nil {
-					x, y, w, h, err := elementBox(el)
-					if err != nil {
-						rep.Error = err.Error()
-						emitClickOutcome(&rep, nil, false)
-						return err
-					}
-					pt = &proto.Point{X: x + w*at[0], Y: y + h*at[1]}
-					d += atNote(at)
-				}
-				if err := el.WaitEnabled(); err != nil {
-					rep.Error = err.Error()
-					emitClickOutcome(&rep, nil, false)
-					return err
-				}
-			} else if s.bound(p) {
-				if err := el.WaitEnabled(); err != nil {
-					rep.Error = err.Error()
-					emitClickOutcome(&rep, nil, false)
-					return err
-				}
-			}
+			return fail(err)
+		}
+		if _, err := remaining(deadline); err != nil {
+			return fail(errBeforeDispatch(budget, err))
 		}
 
-		if time.Now().After(overallDeadline) {
-			err := fmt.Errorf("timed out after %s before dispatch", savedTimeout)
-			rep.Error = err.Error()
-			emitClickOutcome(&rep, nil, false)
-			return err
-		}
-
-		// Arm observers immediately before input dispatch so earlier history
-		// and earlier transient text never count.
+		// Arm observers immediately before input so earlier history and
+		// earlier transient text never count.
 		var tracer *clickTracer
 		if clickTrace {
-			tracer, err = startClickTracer(s, p)
-			if err != nil {
-				rep.Error = err.Error()
-				emitClickOutcome(&rep, nil, false)
-				return err
+			if tracer, err = startClickTracer(s, p); err != nil {
+				return fail(err)
 			}
 			tracer.arm()
 		}
 		if expSpec.kind == "text" {
 			_, _ = p.Eval(clickTextWatchJS, expSpec.value)
+			defer func() { _, _ = p.Timeout(time.Second).Eval(clickTextUnwatchJS) }()
+		}
+		stopTrace := func() {
+			if tracer != nil {
+				rep.Trace = tracer.stop()
+				tracer = nil
+			}
 		}
 
 		// Dispatch at most ONE click.
-		rem := time.Until(overallDeadline)
-		if rem <= 0 {
-			if tracer != nil {
-				rep.Trace = tracer.stop()
-			}
-			err := fmt.Errorf("timed out after %s before dispatch", savedTimeout)
-			rep.Error = err.Error()
-			emitClickOutcome(&rep, nil, false)
-			return err
+		msg, how, err := plan.dispatch(s, p, deadline)
+		rep.Dispatch = how.String()
+		if how != dispatchUnsent {
+			rep.Action = msg
 		}
-		var actionMsg string
-		var dispatchErr error
-		switch {
-		case clickJS:
-			_, dispatchErr = el.Timeout(rem).Eval(`function () { this.click() }`)
-			actionMsg = "clicked (js) " + d
-		case s.human():
-			dispatchErr = s.humanClickAt(p.Timeout(rem), el, btn, n, at)
-			actionMsg = "clicked " + d + atNote(at) + " (human)"
-		case s.bound(p):
-			dispatchErr = boundClick(p.Timeout(rem), el, btn, n, at)
-			actionMsg = "clicked " + d + atNote(at)
-		default:
-			if moveErr := el.Page().Timeout(rem).Mouse.MoveTo(*pt); moveErr != nil {
-				// Move failed before any click button press was sent.
-				if tracer != nil {
-					rep.Trace = tracer.stop()
-				}
-				rep.Error = moveErr.Error()
-				emitClickOutcome(&rep, nil, false)
-				return moveErr
+		if err != nil {
+			stopTrace()
+			if how == dispatchUnsent && !time.Now().Before(deadline) {
+				err = errBeforeDispatch(budget, err)
 			}
-			dispatchErr = el.Page().Timeout(time.Until(overallDeadline)).Mouse.Click(btn, n)
-			actionMsg = "clicked " + d
+			if how == dispatchUnknown {
+				capturePartialChanges(p, before, &rep)
+			}
+			return fail(err)
 		}
 
-		if dispatchErr != nil {
-			// Input call itself failed or timed out: we cannot prove whether
-			// the click reached the page.
-			rep.Dispatch = "unknown"
-			rep.Action = actionMsg
-			rep.Error = dispatchErr.Error()
-			if tracer != nil {
-				rep.Trace = tracer.stop()
-			}
-			capturePartialChanges(p, before, &rep)
-			emitClickOutcome(&rep, nil, false)
-			return dispatchErr
-		}
-
-		rep.Dispatch = "sent"
-		rep.Action = actionMsg
-
-		// Optional post-click expectation wait, bounded by overallDeadline.
+		// The optional post-click expectation, bounded by the deadline. A
+		// tab this click opened counts for --wait-url.
+		var retErr error
+		var matchedTab proto.TargetTargetID
 		if expSpec.kind != "" {
-			ok, detail := waitClickExpectation(p, expSpec, overallDeadline)
-			if ok {
+			res := waitClickExpectation(s, p, expSpec, tabsBefore, deadline)
+			rep.Expectation.Detail = res.detail
+			matchedTab = res.tab
+			if res.ok {
 				rep.Expectation.Status = "ok"
-				rep.Expectation.Detail = detail
 			} else {
 				rep.Expectation.Status = "timeout"
-				rep.Expectation.Detail = detail
-				retErr = fmt.Errorf("timed out after %s waiting for %s %q: %s", savedTimeout, expSpec.kind, expSpec.value, detail)
+				retErr = fmt.Errorf("timed out after %s waiting for %s %q: %s", budget, expSpec.kind, expSpec.value, res.detail)
 				rep.Error = retErr.Error()
 			}
 		}
 
-		// Settle the page only while within overallDeadline (and briefly when
-		// expectation already passed), keeping trace-only timing identical to
-		// normal click.
+		// Settle only within the deadline, and not after a failed wait.
 		if retErr == nil {
-			settleUntil(p, overallDeadline)
+			settleUntil(p, deadline)
 		}
 
-		// Follow a newly opened tab (same behaviour as act()).
+		// Follow the tab this click opened (as act() does).
 		var snapPage *rod.Page
-		if tabsAfter, err := s.tabs(); err == nil && len(tabsAfter) > len(tabsBefore) {
-			known := map[proto.TargetTargetID]bool{}
-			for _, t := range tabsBefore {
-				known[t.TargetID] = true
-			}
-			for _, t := range tabsAfter {
-				if !known[t.TargetID] {
-					s.claim(t.TargetID)
-					s.setCurrent(t.TargetID)
-					rep.NewTab = shortID(t.TargetID)
-					if np, err := s.b.PageFromTarget(t.TargetID); err == nil {
-						if rem := time.Until(overallDeadline); rem > 0 {
-							_ = np.Timeout(rem).WaitLoad()
-							settleUntil(np, overallDeadline)
-						}
-						if info, _ := np.Info(); info != nil {
-							rep.Title, rep.URL = info.Title, info.URL
-						}
-						if actSnap {
-							snapPage = np
-						}
+		if tabsAfter, err := s.tabs(); err == nil {
+			if nt := openedTab(tabsBefore, tabsAfter, p.TargetID, matchedTab, s.prof.State.Extension); nt != nil {
+				s.claim(nt.TargetID)
+				s.setCurrent(nt.TargetID)
+				rep.NewTab = shortID(nt.TargetID)
+				rep.Title, rep.URL = nt.Title, nt.URL
+				if np, err := s.b.PageFromTarget(nt.TargetID); err == nil {
+					if rem := time.Until(deadline); rem > 0 {
+						_ = np.Timeout(rem).WaitLoad()
+						settleUntil(np, deadline)
 					}
-					break
+					if info, _ := np.Info(); info != nil {
+						rep.Title, rep.URL = info.Title, info.URL
+					}
+					if actSnap {
+						snapPage = np
+					}
 				}
 			}
 		}
@@ -622,36 +552,43 @@ func runObservedClick(target string) error {
 			}
 		}
 
-		if tracer != nil {
-			rep.Trace = tracer.stop()
-		}
-
+		stopTrace()
+		rep.Dialogs = s.takeNotes()
 		emitClickOutcome(&rep, snapPage, actSnap)
 		return retErr
 	})
-	return runErr
 }
 
-func interactableUntil(el *rod.Element, deadline time.Time) (*proto.Point, error) {
-	capEnd := time.Now().Add(3 * time.Second)
-	if deadline.Before(capEnd) {
-		capEnd = deadline
+// openedTab picks the tab a click opened: the one an expectation matched,
+// else a new tab whose opener is the clicked tab (Chrome reports the opener
+// for target=_blank and window.open, noopener included). A tab something
+// else opened meanwhile, such as another session, is not followed. The
+// extension bridge reports no openers: with noOpeners the first new tab is
+// taken, as before openers were checked.
+func openedTab(before, after []*proto.TargetTargetInfo, opener, matched proto.TargetTargetID, noOpeners bool) *proto.TargetTargetInfo {
+	known := map[proto.TargetTargetID]bool{}
+	for _, t := range before {
+		known[t.TargetID] = true
 	}
-	for {
-		scrollIntoView(el)
-		pt, err := el.Interactable()
-		if err == nil {
-			return pt, nil
+	var byOpener, first *proto.TargetTargetInfo
+	for _, t := range after {
+		if known[t.TargetID] {
+			continue
 		}
-		if !time.Now().Before(capEnd) {
-			var cov *rod.CoveredError
-			if errors.As(err, &cov) {
-				return nil, fmt.Errorf("element is covered by %s (close the overlay, or use --js to click through)", describe(cov.Element))
-			}
-			return nil, fmt.Errorf("element is not clickable: %v (use --js to click through)", err)
+		if matched != "" && t.TargetID == matched {
+			return t
 		}
-		time.Sleep(100 * time.Millisecond)
+		if first == nil {
+			first = t
+		}
+		if byOpener == nil && t.OpenerID == opener {
+			byOpener = t
+		}
 	}
+	if byOpener == nil && noOpeners {
+		return first
+	}
+	return byOpener
 }
 
 func settleUntil(p *rod.Page, deadline time.Time) {
@@ -671,16 +608,17 @@ func settleUntil(p *rod.Page, deadline time.Time) {
 	}
 }
 
-func waitClickExpectation(p *rod.Page, spec clickExpectationSpec, deadline time.Time) (bool, string) {
-	var lastDetail string
+type clickExpectationResult struct {
+	ok     bool
+	detail string
+	tab    proto.TargetTargetID // the opened tab that matched --wait-url
+}
+
+func waitClickExpectation(s *session, p *rod.Page, spec clickExpectationSpec, tabsBefore []*proto.TargetTargetInfo, deadline time.Time) clickExpectationResult {
 	for {
-		ok, detail := checkClickExpectation(p, spec)
-		if ok {
-			return true, detail
-		}
-		lastDetail = detail
-		if !time.Now().Before(deadline) {
-			return false, lastDetail
+		res := checkClickExpectation(s, p, spec, tabsBefore)
+		if res.ok || !time.Now().Before(deadline) {
+			return res
 		}
 		sleep := 100 * time.Millisecond
 		if rem := time.Until(deadline); rem < sleep {
@@ -690,51 +628,54 @@ func waitClickExpectation(p *rod.Page, spec clickExpectationSpec, deadline time.
 	}
 }
 
-func checkClickExpectation(p *rod.Page, spec clickExpectationSpec) (bool, string) {
+func checkClickExpectation(s *session, p *rod.Page, spec clickExpectationSpec, tabsBefore []*proto.TargetTargetInfo) clickExpectationResult {
 	switch spec.kind {
 	case "text":
-		res, err := p.Timeout(1500*time.Millisecond).Eval(
-			`(t) => Boolean(window.__okoWaitTextHit) || Boolean(document.body && document.body.innerText.toLowerCase().includes(t.toLowerCase()))`,
-			spec.value,
-		)
-		if err != nil {
-			return false, fmt.Sprintf("text %q not on page", spec.value)
+		res, err := p.Timeout(1500*time.Millisecond).Eval(clickTextSeenJS, spec.value)
+		if err == nil && res.Value.Bool() {
+			return clickExpectationResult{ok: true, detail: fmt.Sprintf("text %q appeared", spec.value)}
 		}
-		if res.Value.Bool() {
-			return true, fmt.Sprintf("text %q appeared", spec.value)
-		}
-		return false, fmt.Sprintf("text %q not on page", spec.value)
+		return clickExpectationResult{detail: fmt.Sprintf("text %q did not appear", spec.value)}
 
 	case "url":
 		info, err := p.Timeout(1500 * time.Millisecond).Info()
 		if err == nil && info != nil && strings.Contains(info.URL, spec.value) {
-			return true, fmt.Sprintf("url matched %q (%s)", spec.value, info.URL)
+			return clickExpectationResult{ok: true, detail: fmt.Sprintf("url matched %q (%s)", spec.value, info.URL)}
 		}
-		return false, fmt.Sprintf("url does not contain %q", spec.value)
+		// A link with target=_blank or window.open lands in a tab opened by
+		// this one; a tab some other caller opened meanwhile does not count.
+		if tabs, err := s.tabs(); err == nil {
+			known := map[proto.TargetTargetID]bool{}
+			for _, t := range tabsBefore {
+				known[t.TargetID] = true
+			}
+			for _, t := range tabs {
+				if !known[t.TargetID] && t.OpenerID == p.TargetID && strings.Contains(t.URL, spec.value) {
+					return clickExpectationResult{ok: true, detail: fmt.Sprintf("url matched %q in new tab (%s)", spec.value, t.URL), tab: t.TargetID}
+				}
+			}
+		}
+		return clickExpectationResult{detail: fmt.Sprintf("url does not contain %q", spec.value)}
 
 	case "gone":
 		el, err := element(p.Timeout(1500*time.Millisecond), spec.value)
 		if err != nil {
-			// Distinguish real not-found from mid-navigation context destruction.
-			msg := err.Error()
-			if strings.Contains(msg, "is not on the page") ||
-				strings.Contains(msg, "no visible element") ||
-				strings.Contains(msg, "no element matches") {
-				return true, spec.value + " gone"
+			if isTargetGone(err) {
+				return clickExpectationResult{ok: true, detail: spec.value + " gone"}
 			}
-			return false, spec.value + " state unclear during navigation"
+			return clickExpectationResult{detail: spec.value + " state unclear during navigation"}
 		}
 		v, verr := el.Timeout(1500 * time.Millisecond).Visible()
-		if verr == nil && !v {
-			return true, spec.value + " hidden"
-		}
 		if verr != nil {
-			// Element detached between lookup and visibility check.
-			return true, spec.value + " gone"
+			// Detached between lookup and the visibility check.
+			return clickExpectationResult{ok: true, detail: spec.value + " gone"}
 		}
-		return false, spec.value + " still visible"
+		if !v {
+			return clickExpectationResult{ok: true, detail: spec.value + " hidden"}
+		}
+		return clickExpectationResult{detail: spec.value + " still visible"}
 	}
-	return true, "ok"
+	return clickExpectationResult{ok: true, detail: "ok"}
 }
 
 func capturePartialChanges(p *rod.Page, before *proto.TargetTargetInfo, rep *clickOutcomeReport) {
@@ -800,10 +741,13 @@ func formatClickOutcome(rep *clickOutcomeReport) string {
 		fmt.Fprintln(&b, "changes:")
 		writeLimited(&b, rep.Changes)
 	}
+	for _, d := range rep.Dialogs {
+		fmt.Fprintln(&b, d)
+	}
 	if rep.Trace != nil {
 		fmt.Fprintln(&b, "trace (observed during action):")
 		if len(rep.Trace.Requests) == 0 && len(rep.Trace.ConsoleErrors) == 0 {
-			fmt.Fprintln(&b, "  (no fetch/xhr requests or new console errors)")
+			fmt.Fprintln(&b, "  (no fetch/xhr/document requests or new console errors)")
 		}
 		for _, rq := range rep.Trace.Requests {
 			fmt.Fprintln(&b, "  "+formatTracedRequest(rq))
@@ -871,7 +815,7 @@ func emitClickOutcome(rep *clickOutcomeReport, snapPage *rod.Page, withSnap bool
 }
 
 func registerClickTraceFlags(c *cobra.Command) {
-	c.Flags().BoolVar(&clickTrace, "trace", false, "trace overlapping fetch/xhr requests and new console errors during the click (and optional wait)")
+	c.Flags().BoolVar(&clickTrace, "trace", false, "trace overlapping fetch/xhr/document requests and new console errors during the click (and optional wait)")
 	c.Flags().StringVar(&clickWaitText, "wait-text", "", "after clicking, wait until page text contains this substring (case-insensitive, catches transient text)")
 	c.Flags().StringVar(&clickWaitGone, "wait-gone", "", "after clicking, wait until this element (ref or selector) disappears or hides")
 	c.Flags().StringVar(&clickWaitURL, "wait-url", "", "after clicking, wait until the page URL contains this substring")

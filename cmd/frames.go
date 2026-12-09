@@ -64,7 +64,7 @@ func framePage(p *rod.Page, n int) (*rod.Page, [2]float64, error) {
 	pn := p.Sleeper(rod.NotFoundSleeper)
 	el, err := pn.ElementByJS(rod.Eval(`(i) => (window.__okoFrames || [])[i] || null`, n-1))
 	if isNotFound(err) {
-		return nil, off, fmt.Errorf("frame f%d is not on the page any more; run 'oko snap' again", n)
+		return nil, off, goneErrorf("frame f%d is not on the page any more; run 'oko snap' again", n)
 	}
 	if err != nil {
 		return nil, off, err
