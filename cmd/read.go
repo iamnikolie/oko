@@ -380,8 +380,10 @@ var htmlCmd = &cobra.Command{
 }
 
 var (
-	shotOut  string
-	shotFull bool
+	shotOut       string
+	shotFull      bool
+	shotDiff      string
+	shotThreshold int
 )
 
 var shotCmd = &cobra.Command{
@@ -389,6 +391,16 @@ var shotCmd = &cobra.Command{
 	Short: "Screenshot the viewport, the full page, or one element; prints the file path",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if shotDiff != "" {
+			if _, err := os.Stat(shotDiff); err != nil {
+				return fmt.Errorf("shot --diff: %w", err)
+			}
+			if shotOut != "" {
+				if err := checkDiffPaths(shotDiff, shotOut); err != nil {
+					return err
+				}
+			}
+		}
 		return run(func(s *session) error {
 			p, err := s.page()
 			if err != nil {
@@ -442,6 +454,25 @@ var shotCmd = &cobra.Command{
 				return err
 			}
 			abs, _ := filepath.Abs(out)
+			if shotDiff != "" {
+				res, diffPNG, err := compareShotPNG(shotDiff, img, shotThreshold)
+				if err != nil {
+					return err
+				}
+				res.Shot = abs
+				if len(diffPNG) > 0 {
+					dp := diffOutPath(abs)
+					if err := os.WriteFile(dp, diffPNG, 0o600); err != nil {
+						return err
+					}
+					res.DiffShot = dp
+				}
+				if jsonOutput {
+					return printJSON(res)
+				}
+				fmt.Fprint(stdout, formatShotDiff(res))
+				return nil
+			}
 			fmt.Fprintln(stdout, abs)
 			return nil
 		})
@@ -543,6 +574,8 @@ func init() {
 	htmlCmd.Flags().IntVar(&htmlMax, "max", 20000, "byte limit (0 = no limit)")
 	shotCmd.Flags().StringVarP(&shotOut, "out", "o", "", "output file (default ~/.oko/shots/<time>.png)")
 	shotCmd.Flags().BoolVar(&shotFull, "full", false, "whole scrollable page")
+	shotCmd.Flags().StringVar(&shotDiff, "diff", "", "compare against a previous screenshot PNG; reports changed % and bounding boxes")
+	shotCmd.Flags().IntVar(&shotThreshold, "threshold", 8, "per-channel pixel diff tolerance (0..255) for --diff")
 	evalCmd.Flags().StringVar(&evalOn, "on", "", "pass this element (ref or selector) as the function's argument")
 	rootCmd.AddCommand(snapCmd, textCmd, htmlCmd, shotCmd, evalCmd)
 }

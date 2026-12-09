@@ -44,7 +44,8 @@ Which one: **understand** a page → `read`; **act** on it → `snap` (refs);
 | `oko read [target]` | **the page's substance as markdown** — start here to understand a page. Main content only (main/article/densest block; nav, header, footer, sidebars, buttons, floating layers, related-post cards dropped), headings, lists, code, tables incl. ARIA grids (rowspan expanded), field values; cards/stat tiles compacted to one line (`Orders pending · 1 \| Paid · 0`). `--full` whole page, `--links all\|none` (default: external + title-like links, tracking queries trimmed), `--rows N` per table (50), `--images`, `--max` chars (20000). No model involved |
 | `oko text [target]` | raw readable text of page/element (`--max` chars, default 8000) |
 | `oko html [target]` | outerHTML (`--max` bytes) |
-| `oko shot [target]` | PNG → prints path; Read it to look. `--full` whole page, `-o file` |
+| `oko shot [target]` | PNG → prints path; Read it to look. `--full` whole page, `-o file`, `--diff before.png` pixel diff % + changed bounding boxes + `.diff.png` (`--threshold 8`; refuses an `-o` that would overwrite the baseline) |
+| `oko check` | layout audit without screenshots: horizontal overflow + offenders, broken `<img>`, occluded interactive elements, clipped open dialogs (`--fail` exits non-zero on issues) |
 | `oko eval '<js>'` | expression, statements, or function (`() => …`, `async () => …`); promises awaited; DOM nodes print as HTML. `--on <target>` passes the element: `oko eval 'el => el.value' --on e7` |
 
 When a modal dialog (aria-modal / `<dialog>` opened as modal) is open, `snap`
@@ -60,7 +61,7 @@ pointer cursor or tabindex (framework buttons).
 
 | command | what |
 |---|---|
-| `oko click <t>` | real mouse click; waits until nothing covers it. `--js` = element.click() through overlays, `--double`, `--right`, `--at 0.5,0.4` = that point of the element's box (canvas, image, map, auto-mask) |
+| `oko click <t>` | real mouse click; waits until nothing covers it. `--js` = element.click() through overlays, `--double`, `--right`, `--at 0.5,0.4` = box fraction; optional `--trace` (overlapping fetch/XHR + new console errors) and one of `--wait-text`, `--wait-gone`, `--wait-url` |
 | `oko fill <t> <value>` | replace value; works for inputs, textarea, contenteditable, `<select>` (option label or value), checkbox/radio/switch (`true`/`false`), date/time/color |
 | `oko type <text>` | insert at cursor without clearing; `--into <t>` focus first, `--submit` press Enter |
 | `oko press <keys>...` | `Enter`, `Tab`, `Escape`, `Shift+Tab`, `Control+a`, `Meta+Enter`, `ArrowDown`… in order |
@@ -93,6 +94,49 @@ changes:
   navigation prints `→ url` and `new page: N elements` (then `snap`).
 - `-s/--snap` prints the full snapshot instead; `--no-diff` skips the report.
 - Also reported: a new tab it switched to (from `target=_blank`), JS dialogs.
+
+**Tracing a click and waiting for its outcome** (form submits — avoids duplicate retries):
+
+```sh
+oko click e12 --trace
+oko click e12 --wait-gone '#edit-dialog' --timeout 5s
+oko click e12 --trace --wait-text 'Saved' --timeout 5s
+```
+
+At most one click is sent; one `--timeout` covers target resolution, readiness (a disabled
+target waits only until then), dispatch and waiting. Observation is armed before input
+(excluding historical console errors and earlier transient text, catching transient post-click
+text). `--wait-text` counts rendered text only (hidden elements do not match); when the text
+is already on the page before the click (a stale "Saved" toast), only a fresh appearance
+counts. `--wait-url` also matches a tab the click opened (`target=_blank`), which then becomes
+current. `--trace` reports fetch/XHR and document (form POST, navigation) method, URL, status,
+error or `pending` (no headers/bodies) and new console errors/exceptions observed during the
+action. Specify at most one `--wait-*` flag. An HTTP error is reported as evidence and does
+not by itself fail `--trace`. With `--json`, dialogs answered during the click are in the
+report's `dialogs`, so stdout is one JSON object.
+
+Success example:
+
+```
+clicked button#save "Save"
+dispatch: sent
+wait: ok (#edit-dialog hidden)
+dialog closed; page has 14 elements ('oko snap' to see them)
+trace (observed during action):
+  POST http://localhost:5173/api/save  200  18ms
+```
+
+Timeout example (exits nonzero, retains partial report — do not blindly retry when `dispatch: sent`):
+
+```
+clicked button#save "Save"
+dispatch: sent
+wait: timeout (#edit-dialog still visible)
+signals: message "Invalid email"
+trace (observed during action):
+  POST http://localhost:5173/api/save  422  14ms
+oko: timed out after 5s waiting for gone "#edit-dialog": #edit-dialog still visible
+```
 
 **Dialogs** (alert/confirm/prompt/beforeunload) are answered automatically
 during any command and printed (`dialog confirm "Delete?" → accepted`).
@@ -172,7 +216,14 @@ oko net                        # documents + fetch/xhr so far (static assets hid
 oko net --failed               # HTTP >= 400 and network errors
 oko net --reload --body --filter /api   # reload, capture live with methods + response bodies
 oko net --live 15s --failed    # capture whatever happens for 15s
+oko check [--fail]             # layout audit: horizontal overflow, broken images, occluded controls, clipped dialogs
+oko mock '/api/orders*' --status 500 --body '{"error":"boom"}'  # intercept & mock (dedicated profiles only; --status 100..599)
+oko mock '/api/slow' --delay 2s --times 1   # delay or limit matches (--abort failed|timedout|offline)
+oko mock ls | rm <id> | clear [--all]       # clears automatically on 'oko done' or 'oko down'
 ```
+
+A mock belongs to the session that made it: it applies to that session's tabs and the tabs
+they open, never to another session's tabs on the same profile.
 
 `net` without `--reload/--live` reads the page's Resource Timing history: no
 methods, and cross-origin statuses can read `-`.
@@ -207,10 +258,10 @@ oko picks --clear        # drop all picks and their badges
 oko watch [status|start|stop|on|off]
 ```
 
-With the `UserPromptSubmit` hook (`oko picks --hook`, Claude Code or Codex) picks
-made since the last message arrive with the user's next prompt by themselves.
-`oko hook install` sets it up (`oko hook status` checks); suggest it when the
-user wants to show you elements and it is not installed.
+With the `UserPromptSubmit` (Claude Code / Codex) or `PreInvocation` (Antigravity)
+hook (`oko picks --hook`) picks made since the last message arrive with the user's
+next prompt by themselves. `oko hook install` sets it up (`oko hook status` checks);
+suggest it when the user wants to show you elements and it is not installed.
 Cursor has no such hook (its prompt hook cannot add context): there, when the
 user's message points at something on a page ("this button", "вот это", "here"),
 run `oko picks` before answering — empty output means nothing was picked.

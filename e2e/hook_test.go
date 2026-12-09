@@ -75,3 +75,23 @@ func TestHookLeavesForeignHooks(t *testing.T) {
 		t.Fatalf("want only the two foreign hooks left, got %d:\n%s", n, s)
 	}
 }
+
+func TestHookAntigravity(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "hooks.json")
+	orig := `{"other":{"PreInvocation":[{"type":"command","command":"other-tool"}]}}`
+	if err := os.WriteFile(f, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	must(t, oko(t, "hook", "install", "--agent", "antigravity", "--file", f), "installed in")
+	s := mustRead(t, f)
+	must(t, s, `"other"`, `"oko"`, `"PreInvocation"`, "picks --hook")
+	mustNot(t, s, "done --hook")
+
+	must(t, oko(t, "hook", "install", "--agent", "agy", "--file", f), "already installed")
+	must(t, oko(t, "hook", "status", "--agent", "antigravity", "--file", f), "Antigravity PreInvocation: installed in")
+
+	must(t, oko(t, "hook", "uninstall", "--agent", "antigravity", "--file", f), "removed in")
+	s = mustRead(t, f)
+	mustNot(t, s, `"oko"`, "picks --hook")
+	must(t, s, `"other"`, "other-tool")
+}

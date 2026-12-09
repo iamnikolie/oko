@@ -78,3 +78,59 @@ func TestHookCommandRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestEditAntigravityHooks(t *testing.T) {
+	orig := `{"lint":{"PostToolUse":[{"matcher":"run_command","hooks":[{"command":"./lint.sh"}]}]},"zeta":{"enabled":false}}`
+	had, out, err := editAntigravityHooks([]byte(orig), antigravityPicksHookSpec, true, "/usr/local/bin/oko picks --hook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if had {
+		t.Fatal("had should be false on fresh install")
+	}
+	if got := installedAntigravityCommand(out, antigravityPicksHookSpec); got != "/usr/local/bin/oko picks --hook" {
+		t.Fatalf("installed command = %q\n%s", got, out)
+	}
+	// Preserve existing hooks and key order.
+	var parsed map[string]any
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out)
+	}
+	if _, ok := parsed["lint"]; !ok {
+		t.Fatalf("lost lint hook:\n%s", out)
+	}
+	if _, ok := parsed["zeta"]; !ok {
+		t.Fatalf("lost zeta hook:\n%s", out)
+	}
+	// Uninstall removes only oko.
+	had, out2, err := editAntigravityHooks(out, antigravityPicksHookSpec, false, "")
+	if err != nil || !had {
+		t.Fatalf("uninstall had=%v err=%v", had, err)
+	}
+	if got := installedAntigravityCommand(out2, antigravityPicksHookSpec); got != "" {
+		t.Fatalf("still installed after uninstall: %q", got)
+	}
+	var parsed2 map[string]any
+	if err := json.Unmarshal(out2, &parsed2); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := parsed2["oko"]; ok {
+		t.Fatalf("empty oko key left behind:\n%s", out2)
+	}
+	if _, ok := parsed2["lint"]; !ok {
+		t.Fatalf("uninstall dropped lint:\n%s", out2)
+	}
+}
+
+func TestSessionKeyAntigravity(t *testing.T) {
+	orig := sessionFlag
+	defer func() { sessionFlag = orig }()
+	sessionFlag = ""
+	t.Setenv("CURSOR_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-agy-1")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "claude-1")
+	t.Setenv("CODEX_THREAD_ID", "codex-1")
+	if got := sessionKey(); got != "conv-agy-1" {
+		t.Fatalf("sessionKey() = %q, want conv-agy-1", got)
+	}
+}

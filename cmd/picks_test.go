@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -60,5 +62,49 @@ func TestRenderPicksNonceVaries(t *testing.T) {
 	pk := []chrome.Pick{{Tab: "t", URL: "u", N: 1, Role: "div", Name: "n"}}
 	if renderPicks(pk) == renderPicks(pk) {
 		t.Fatal("nonce is not per render")
+	}
+}
+
+func TestPicksHookRunAntigravity(t *testing.T) {
+	t.Setenv("OKO_HOME", t.TempDir())
+	origOut, origSess := stdout, sessionFlag
+	defer func() { stdout, sessionFlag = origOut, origSess }()
+
+	p, err := chrome.Load("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.AddPick(chrome.Pick{ID: "p1", Tab: "T1", URL: "http://acme.test/", N: 1, Role: "button", Name: "Save"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	stdout = &buf
+
+	// Unread picks are injected on any invocation, not only the first: Antigravity
+	// does not document invocationNum as restarting per user message.
+	picksHookRun(strings.NewReader(`{"conversationId":"conv-1","hookEventName":"PreInvocation","invocationNum":3}`))
+	var resp struct {
+		InjectSteps []struct {
+			SystemMessage struct {
+				SystemMessage string `json:"systemMessage"`
+			} `json:"systemMessage"`
+		} `json:"injectSteps"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &resp); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, buf.String())
+	}
+	if len(resp.InjectSteps) != 1 || !strings.Contains(resp.InjectSteps[0].SystemMessage.SystemMessage, "<oko-picks") {
+		t.Fatalf("unexpected injectSteps: %+v", resp)
+	}
+
+	// Consumed: the next invocation has nothing to inject.
+	buf.Reset()
+	picksHookRun(strings.NewReader(`{"conversationId":"conv-1","hookEventName":"PreInvocation","invocationNum":0}`))
+	if strings.TrimSpace(buf.String()) != "{}" {
+		t.Fatalf("empty picks output = %q, want {}", buf.String())
 	}
 }

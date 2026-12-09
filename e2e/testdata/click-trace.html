@@ -1,0 +1,108 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Click Trace Fixture</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; }
+  #edit-dialog { border: 1px solid #999; padding: 12px; width: 320px; margin-bottom: 12px; }
+  #toast { min-height: 20px; color: green; }
+  #err-msg { color: red; }
+</style>
+</head>
+<body>
+  <div id="toast" role="status"></div>
+
+  <div id="edit-dialog" role="dialog">
+    <label for="email">Email</label>
+    <input id="email" name="email" value="bad">
+    <div id="err-msg" role="alert"></div>
+    <div style="margin-top:8px">
+      <button id="btn-ok" type="button">Submit OK</button>
+      <button id="btn-422" type="button">Submit 422</button>
+      <button id="btn-slow" type="button">Submit Slow</button>
+      <button id="btn-flash" type="button">Flash Notice</button>
+      <button id="btn-nav" type="button">Navigate</button>
+      <button id="btn-console" type="button">Console Error</button>
+      <button id="btn-noop" type="button">Noop</button>
+      <button id="btn-disabled" type="button" disabled>Disabled</button>
+      <button id="btn-hidden-child" type="button">Hidden Child</button>
+      <button id="btn-confirm" type="button">Confirm Save</button>
+      <button id="btn-nav-now" type="button">Navigate Now</button>
+      <a id="lnk-blank" href="/click-trace-done.html?from=blank" target="_blank">Open Done</a>
+    </div>
+  </div>
+  <form id="form-422" method="post" action="/api/form-422">
+    <input type="hidden" name="email" value="bad">
+    <button id="btn-form" type="submit">Submit Form</button>
+  </form>
+
+  <script>
+    const errEl = document.getElementById('err-msg');
+    const dlg = document.getElementById('edit-dialog');
+    const toast = document.getElementById('toast');
+    const email = document.getElementById('email');
+
+    // Mode controlled via query string for pre-click setups.
+    const params = new URLSearchParams(location.search);
+    if (params.get('pre_error') === '1') {
+      console.error('historical-pre-click-error');
+    }
+    if (params.get('pre_saved') === '1') {
+      toast.textContent = 'Saved';
+    }
+    if (params.get('pre_flash') === '1') {
+      toast.textContent = 'Saved';
+      setTimeout(() => { toast.textContent = ''; }, 10);
+    }
+
+    document.getElementById('btn-ok').addEventListener('click', async () => {
+      const res = await fetch('/api/submit-ok', { method: 'POST', body: email.value });
+      if (res.ok) {
+        dlg.style.display = 'none';
+      }
+    });
+
+    document.getElementById('btn-422').addEventListener('click', async () => {
+      const res = await fetch('/api/submit-422', { method: 'POST', body: email.value });
+      if (res.status === 422) {
+        email.setAttribute('aria-invalid', 'true');
+        errEl.textContent = 'Invalid email address';
+      }
+    });
+
+    document.getElementById('btn-slow').addEventListener('click', () => {
+      fetch('/api/submit-slow', { method: 'POST', body: 'slow' });
+    });
+
+    document.getElementById('btn-flash').addEventListener('click', () => {
+      toast.textContent = 'Saved';
+      setTimeout(() => { toast.textContent = ''; }, 30);
+    });
+
+    document.getElementById('btn-nav').addEventListener('click', () => {
+      setTimeout(() => { location.href = '/click-trace-done.html'; }, 50);
+    });
+
+    document.getElementById('btn-hidden-child').addEventListener('click', () => {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = '<span style="display:none">Saved</span>';
+      document.body.appendChild(wrap);
+    });
+
+    document.getElementById('btn-confirm').addEventListener('click', async () => {
+      if (confirm('Save changes?')) {
+        await fetch('/api/submit-ok', { method: 'POST', body: 'confirmed' });
+      }
+    });
+
+    document.getElementById('btn-nav-now').addEventListener('click', () => {
+      location.href = '/click-trace-done.html';
+    });
+
+    document.getElementById('btn-console').addEventListener('click', () => {
+      console.error('new-during-click-error');
+    });
+  </script>
+</body>
+</html>

@@ -104,7 +104,14 @@ func useProfile(ctx context.Context) (func(), error) {
 
 // run is the common wrapper: timeout, attach (auto-start), run fn.
 func run(fn func(s *session) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	return runGrace(0, fn)
+}
+
+// runGrace is run with the browser connection kept open grace past --timeout,
+// for commands that enforce --timeout themselves and still need the browser
+// to report what happened by then. Errors still name --timeout.
+func runGrace(grace time.Duration, fn func(s *session) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout+grace)
 	defer cancel()
 	// The lease keeps the idle reaper off the browser until fn is done; taken
 	// before attaching, it also waits out a reaper that is closing it.
@@ -300,13 +307,25 @@ func (s *session) watchDialogs(p *rod.Page) {
 	}()
 }
 
+// flushNotes prints the notes the command did not report itself: on stdout
+// next to text output, on stderr with --json so stdout stays one JSON value.
 func (s *session) flushNotes() {
+	w := stdout
+	if jsonOutput {
+		w = stderr
+	}
+	for _, n := range s.takeNotes() {
+		fmt.Fprintln(w, n)
+	}
+}
+
+// takeNotes returns the notes gathered so far and clears them.
+func (s *session) takeNotes() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, n := range s.notes {
-		fmt.Fprintln(stdout, n)
-	}
+	n := s.notes
 	s.notes = nil
+	return n
 }
 
 // attachWait bounds attaching to a tab: generous for heavy pages, but well
@@ -488,17 +507,17 @@ func element(p *rod.Page, target string) (*rod.Element, error) {
 			frameOffsets[el] = off
 		}
 		if isNotFound(err) {
-			return nil, fmt.Errorf("ref %s is not on the page any more (page changed); run 'oko snap' again", ref)
+			return nil, goneErrorf("ref %s is not on the page any more (page changed); run 'oko snap' again", ref)
 		}
 	case strings.HasPrefix(target, "text="):
 		el, err = pn.ElementByJS(rod.Eval(chrome.FindTextJS, strings.TrimPrefix(target, "text=")))
 		if isNotFound(err) {
-			return nil, fmt.Errorf("no visible element with text %q", strings.TrimPrefix(target, "text="))
+			return nil, goneErrorf("no visible element with text %q", strings.TrimPrefix(target, "text="))
 		}
 	default:
 		el, err = pn.Element(target)
 		if isNotFound(err) {
-			return nil, fmt.Errorf("no element matches selector %q", target)
+			return nil, goneErrorf("no element matches selector %q", target)
 		}
 	}
 	if err != nil {
@@ -509,6 +528,22 @@ func element(p *rod.Page, target string) (*rod.Element, error) {
 		frameOffsets[out] = off
 	}
 	return out, nil
+}
+
+// targetGoneError reports that a target resolved to nothing on the page: no
+// match, or a ref or frame that left it. Callers test for it with isTargetGone
+// rather than by the wording.
+type targetGoneError struct{ msg string }
+
+func (e *targetGoneError) Error() string { return e.msg }
+
+func goneErrorf(format string, a ...any) error {
+	return &targetGoneError{fmt.Sprintf(format, a...)}
+}
+
+func isTargetGone(err error) bool {
+	var g *targetGoneError
+	return errors.As(err, &g)
 }
 
 func isNotFound(err error) bool {

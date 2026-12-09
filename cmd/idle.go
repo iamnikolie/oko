@@ -164,10 +164,11 @@ func chromeThere(p *chrome.Profile) bool {
 }
 
 // stopHelpers ends what rides along with a closed browser: relay, watcher,
-// reaper (unless that is us), each only when proven to be oko's.
+// mock interceptor, reaper (unless that is us), each only when proven to be oko's.
 func stopHelpers(p *chrome.Profile) {
 	p.StopRelay()
 	p.ClearIdle()
+	stopMockHelper(p)
 	chrome.SignalOwned(watchRecordPath(p), syscall.SIGTERM)
 	if chrome.OwnedPID(reapRecordPath(p)) != os.Getpid() {
 		chrome.SignalOwned(reapRecordPath(p), syscall.SIGTERM)

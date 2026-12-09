@@ -13,7 +13,9 @@ oko fill e7 me@example.com
 oko click e12 --snap
 oko console --errors
 oko net --failed
-oko shot                 # prints a PNG path
+oko shot                 # prints a PNG path (--diff before.png for pixel diff + changed regions)
+oko check                # layout audit: horizontal overflow, broken images, occluded controls, clipped dialogs
+oko mock '/api/*' --status 500 --body '{"error":"boom"}'   # CDP Fetch fault injection (dedicated profiles, this session's tabs)
 oko record start / stop -o demo.gif
 oko perf                 # Web Vitals; perf trace | heap | lighthouse
 ```
@@ -117,6 +119,7 @@ make install             # builds and links ~/.local/bin/oko
 ```sh
 mkdir -p ~/.claude/skills/oko && oko skill > ~/.claude/skills/oko/SKILL.md
 mkdir -p ~/.codex/skills/oko && oko skill > ~/.codex/skills/oko/SKILL.md
+mkdir -p ~/.gemini/config/skills/oko && oko skill > ~/.gemini/config/skills/oko/SKILL.md
 ```
 
 macOS and Linux. Needs Google Chrome (or Chromium; set `OKO_CHROME` to the binary).
@@ -128,25 +131,27 @@ run on Beta, keep it on Beta: stable Chrome refuses a profile a newer version wr
 in `~/.oko` (`OKO_HOME` to move it): one Chrome user-data dir per profile,
 screenshots in `~/.oko/shots`.
 
-## Picks in Claude Code and Codex
+## Picks in Claude Code, Codex and Antigravity
 
-`oko picks --hook` is a `UserPromptSubmit` hook: each time you send a message,
+`oko picks --hook` is a `UserPromptSubmit` (Claude Code / Codex) or `PreInvocation`
+(Antigravity) hook: each time you send a message,
 the agent runs it, and whatever you picked in the browser since your last
 message is added to that message's context (picks made in a tab another agent
 session works in go to that session). With nothing picked it prints nothing
-and returns in ~15 ms; it only reads files under `~/.oko`, never starts Chrome,
+(or `{}` for Antigravity) and returns in ~15 ms; it only reads files under `~/.oko`, never starts Chrome,
 and never fails your prompt.
 
 Install it with one command:
 
 ```sh
-oko hook install            # every agent found: Claude Code and/or Codex, user-wide
-oko hook install --project  # this repo only: .claude/settings.json, .codex/hooks.json
-oko hook status | uninstall # --agent claude|codex|all, --file <path>, --dry-run
+oko hook install            # every agent found: Claude Code, Codex and/or Antigravity, user-wide
+oko hook install --project  # this repo only: .claude/settings.json, .codex/hooks.json, .agents/hooks.json
+oko hook status | uninstall # --agent claude|codex|antigravity|all, --file <path>, --dry-run
 ```
 
-It edits `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`)
-and `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), keeps every other
+It edits `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`),
+`$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) and
+`$GEMINI_CONFIG_DIR/hooks.json` (default `~/.gemini/config/hooks.json`), keeps every other
 setting and hook, saves the previous file as `<file>.oko.bak`, and changes
 nothing when the hook is already there. Codex runs a new hook only after you
 trust it: open `/hooks` in Codex once.
@@ -183,7 +188,7 @@ profile, `oko watch on` back on.
   127.0.0.1. oko finds it through the profile's `DevToolsActivePort` file and
   checks it, so it never attaches to some other Chrome.
 - Current tab is per caller session (`--session` / `$OKO_SESSION`, else
-  `$CURSOR_CONVERSATION_ID`, `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID`, else a shared `default`), stored in
+  `$CURSOR_CONVERSATION_ID`, `$ANTIGRAVITY_CONVERSATION_ID`, `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID`, else a shared `default`), stored in
   `profiles/<name>/sessions/`. Agents sharing a profile get their own tabs;
   navigating or closing another session's tab needs `--force`. A tab that moved
   to another origin since the session last looked blocks input, `eval` and
@@ -217,7 +222,7 @@ profile, `oko watch on` back on.
 `$OKO_UPLOAD_ROOTS` (a path list), after resolving symlinks; the current
 directory counts only below your home directory (not in `~`, `/` or above).
 It never reads from `~/.ssh`, `~/.aws`, `~/.azure`, `~/.gnupg`, `~/.oko`,
-`~/.claude*`, `~/.codex`, `~/.config`, `~/.netrc`, `~/.docker`, `~/.kube`,
+`~/.claude*`, `~/.codex`, `~/.gemini`, `~/.config`, `~/.netrc`, `~/.docker`, `~/.kube`,
 `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.pgpass`, `~/.my.cnf`,
 `~/.password-store`, `~/Library` or `~/*_history`.
 

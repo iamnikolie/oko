@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Broken layout</title>
+<style>
+  body { margin: 0; font-family: sans-serif; }
+  .wide { width: 2000px; height: 40px; background: #eee; }
+  .wrap { position: relative; margin: 20px; width: 120px; height: 40px; }
+  #pay { width: 120px; height: 40px; }
+  .blocker { position: absolute; inset: 0; background: rgba(0,0,0,0.3); }
+  dialog.sheet { position: fixed; top: 40px; left: 95vw; width: 400px; height: 200px; margin: 0; }
+</style>
+</head>
+<body>
+  <div class="wide">too wide</div>
+  <img class="hero" alt="BrokenHero" src="/does-not-exist-404.png" width="80" height="40">
+  <div class="wrap">
+    <button id="pay">Pay now</button>
+    <div class="blocker"></div>
+  </div>
+  <dialog class="sheet" open>Off-screen modal</dialog>
+</body>
+</html>

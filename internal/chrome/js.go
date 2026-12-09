@@ -8,6 +8,9 @@ var SnapshotJS string
 //go:embed read.js
 var ReadJS string
 
+//go:embed check.js
+var CheckJS string
+
 // ResolveRefJS returns the element registered under a snapshot ref, or null
 // when the ref is unknown or its element left the DOM.
 const ResolveRefJS = `function (ref) {

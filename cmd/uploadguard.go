@@ -12,7 +12,7 @@ import (
 // secretDirs are the entries of the home directory upload never reads from,
 // even inside an allowed root. An entry ending in "*" is a prefix, one
 // starting with "*" a suffix.
-var secretDirs = []string{".ssh", ".aws", ".azure", ".gnupg", ".oko", ".claude*", ".codex", ".config", ".netrc",
+var secretDirs = []string{".ssh", ".aws", ".azure", ".gnupg", ".oko", ".claude*", ".codex", ".gemini", ".config", ".netrc",
 	".docker", ".kube", ".git-credentials", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".password-store",
 	"Library", "*_history"}
 
