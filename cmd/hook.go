@@ -30,16 +30,21 @@ type hookSpec struct {
 }
 
 var (
-	picksHookSpec = hookSpec{"UserPromptSubmit", " picks --hook", "5"}
-	doneHookSpec  = hookSpec{"SessionEnd", " done --hook", "5"}
+	picksHookSpec            = hookSpec{"UserPromptSubmit", " picks --hook", "5"}
+	antigravityPicksHookSpec = hookSpec{"PreInvocation", " picks --hook", "5"}
+	doneHookSpec             = hookSpec{"SessionEnd", " done --hook", "5"}
 )
 
 // specsFor lists the hooks an agent gets.
 func specsFor(agent string) []hookSpec {
-	if agent == "claude" {
+	switch agent {
+	case "claude":
 		return []hookSpec{picksHookSpec, doneHookSpec}
+	case "antigravity":
+		return []hookSpec{antigravityPicksHookSpec}
+	default:
+		return []hookSpec{picksHookSpec}
 	}
-	return []hookSpec{picksHookSpec}
 }
 
 var (
@@ -50,15 +55,19 @@ var (
 )
 
 type hookTarget struct {
-	agent string // "claude" or "codex"
+	agent string // "claude", "codex" or "antigravity"
 	path  string
 }
 
 func (t hookTarget) label() string {
-	if t.agent == "claude" {
+	switch t.agent {
+	case "claude":
 		return "Claude Code"
+	case "antigravity":
+		return "Antigravity"
+	default:
+		return "Codex"
 	}
-	return "Codex"
 }
 
 func claudeDir() string {
@@ -75,6 +84,22 @@ func codexDir() string {
 	}
 	h, _ := os.UserHomeDir()
 	return filepath.Join(h, ".codex")
+}
+
+func antigravityDir() string {
+	if v := os.Getenv("GEMINI_CONFIG_DIR"); v != "" {
+		return v
+	}
+	h, _ := os.UserHomeDir()
+	return filepath.Join(h, ".gemini", "config")
+}
+
+func hasAntigravity() bool {
+	if dirExists(antigravityDir()) {
+		return true
+	}
+	h, _ := os.UserHomeDir()
+	return dirExists(filepath.Join(h, ".gemini"))
 }
 
 func dirExists(p string) bool {
@@ -94,16 +119,18 @@ func hookTargets() ([]hookTarget, error) {
 				agents = append(agents, "claude")
 			case "codex":
 				agents = append(agents, "codex")
+			case "antigravity", "agy":
+				agents = append(agents, "antigravity")
 			case "all":
-				agents = append(agents, "claude", "codex")
+				agents = append(agents, "claude", "codex", "antigravity")
 			default:
-				return nil, fmt.Errorf("unknown agent %q (claude, codex, all)", a)
+				return nil, fmt.Errorf("unknown agent %q (claude, codex, antigravity, all)", a)
 			}
 		}
 	} else if hookFile != "" {
-		return nil, errors.New("--file needs --agent claude or --agent codex (the file's format)")
+		return nil, errors.New("--file needs --agent claude, --agent codex or --agent antigravity (the file's format)")
 	} else if hookProject {
-		agents = []string{"claude", "codex"}
+		agents = []string{"claude", "codex", "antigravity"}
 	} else {
 		if dirExists(claudeDir()) {
 			agents = append(agents, "claude")
@@ -111,8 +138,11 @@ func hookTargets() ([]hookTarget, error) {
 		if dirExists(codexDir()) {
 			agents = append(agents, "codex")
 		}
+		if hasAntigravity() {
+			agents = append(agents, "antigravity")
+		}
 		if len(agents) == 0 {
-			return nil, fmt.Errorf("found neither %s nor %s; pass --agent claude or --agent codex", claudeDir(), codexDir())
+			return nil, fmt.Errorf("found none of %s, %s or %s; pass --agent claude, codex or antigravity", claudeDir(), codexDir(), antigravityDir())
 		}
 	}
 	if hookFile != "" {
@@ -134,6 +164,10 @@ func hookTargets() ([]hookTarget, error) {
 			p = filepath.Join(".claude", "settings.json")
 		case a == "claude":
 			p = filepath.Join(claudeDir(), "settings.json")
+		case a == "antigravity" && hookProject:
+			p = filepath.Join(".agents", "hooks.json")
+		case a == "antigravity":
+			p = filepath.Join(antigravityDir(), "hooks.json")
 		case hookProject:
 			p = filepath.Join(".codex", "hooks.json")
 		default:
@@ -406,6 +440,100 @@ func installedCommand(content []byte, spec hookSpec) string {
 	return ""
 }
 
+// editAntigravityHooks rewrites Antigravity's hooks.json: top-level keys are
+// named hooks (we manage "oko"), and flat events like PreInvocation hold a
+// list of command handler objects directly.
+func editAntigravityHooks(content []byte, spec hookSpec, install bool, cmd string) (had bool, out []byte, err error) {
+	top, err := parseObject(content)
+	if err != nil {
+		return false, nil, err
+	}
+	okoRaw, _ := getKey(top, "oko")
+	okoObj, err := parseObject(okoRaw)
+	if err != nil {
+		return false, nil, fmt.Errorf("\"oko\": %w", err)
+	}
+	evRaw, _ := getKey(okoObj, spec.event)
+	var handlers []json.RawMessage
+	if len(evRaw) > 0 {
+		if err := json.Unmarshal(evRaw, &handlers); err != nil {
+			return false, nil, fmt.Errorf("\"oko.%s\" is not a list: %w", spec.event, err)
+		}
+	}
+	var kept []json.RawMessage
+	for _, h := range handlers {
+		if isOkoHook(h, spec) {
+			had = true
+			continue
+		}
+		kept = append(kept, h)
+	}
+	if install {
+		c, _ := json.Marshal(cmd)
+		h := encodeObject([]jsonKV{{"type", json.RawMessage(`"command"`)}, {"command", c}, {"timeout", json.RawMessage(spec.timeout)}})
+		kept = append(kept, h)
+	}
+	if len(kept) == 0 {
+		okoObj = setKey(okoObj, spec.event, nil)
+	} else {
+		b, _ := json.Marshal(kept)
+		okoObj = setKey(okoObj, spec.event, b)
+	}
+	if len(okoObj) == 0 {
+		top = setKey(top, "oko", nil)
+	} else {
+		top = setKey(top, "oko", encodeObject(okoObj))
+	}
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, encodeObject(top), "", "  "); err != nil {
+		return had, nil, err
+	}
+	pretty.WriteByte('\n')
+	return had, pretty.Bytes(), nil
+}
+
+// installedAntigravityCommand returns oko's hook command in an Antigravity hooks.json, or "".
+func installedAntigravityCommand(content []byte, spec hookSpec) string {
+	var top map[string]map[string]json.RawMessage
+	if json.Unmarshal(content, &top) != nil {
+		return ""
+	}
+	entry, ok := top["oko"]
+	if !ok {
+		return ""
+	}
+	raw, ok := entry[spec.event]
+	if !ok {
+		return ""
+	}
+	var hs []struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(raw, &hs) != nil {
+		return ""
+	}
+	for _, h := range hs {
+		if isOkoCommand(h.Command, spec) {
+			return h.Command
+		}
+	}
+	return ""
+}
+
+func installedCommandFor(agent string, content []byte, spec hookSpec) string {
+	if agent == "antigravity" {
+		return installedAntigravityCommand(content, spec)
+	}
+	return installedCommand(content, spec)
+}
+
+func editHooksFor(agent string, content []byte, spec hookSpec, install bool, cmd string) (bool, []byte, error) {
+	if agent == "antigravity" {
+		return editAntigravityHooks(content, spec, install, cmd)
+	}
+	return editHooks(content, spec, install, cmd)
+}
+
 func writeHookFile(path string, old, content []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -439,11 +567,11 @@ func hookEdit(install bool) error {
 		var done []string
 		for _, spec := range specsFor(t.agent) {
 			cmd := hookCommand(spec)
-			cur := installedCommand(out, spec)
+			cur := installedCommandFor(t.agent, out, spec)
 			if (install && cur == cmd) || (!install && cur == "") {
 				continue
 			}
-			_, next, err := editHooks(out, spec, install, cmd)
+			_, next, err := editHooksFor(t.agent, out, spec, install, cmd)
 			if err != nil {
 				return fmt.Errorf("%s: %s: %w (left unchanged)", t.label(), t.path, err)
 			}
@@ -482,20 +610,24 @@ func hookEdit(install bool) error {
 		if install && t.agent == "claude" {
 			fmt.Fprintln(stdout, "  Takes effect in new Claude Code sessions (or after /hooks in a running one).")
 		}
+		if install && t.agent == "antigravity" {
+			fmt.Fprintln(stdout, "  Takes effect in new Antigravity sessions.")
+		}
 	}
 	return nil
 }
 
 var hookCmd = &cobra.Command{
 	Use:   "hook [install|uninstall|status]",
-	Short: "Put oko's hooks into Claude Code / Codex: browser picks join your next message, a finished session closes its tabs",
-	Long: "Installs the UserPromptSubmit hook that hands the agent whatever you picked in\n" +
-		"the browser (Alt+P) since your last message, and (Claude Code) the SessionEnd hook\n" +
-		"'oko done --hook' that closes a finished session's tabs, and its browser when\n" +
-		"nobody else uses it. Default: user-wide, for every agent\n" +
-		"whose config dir exists ($CLAUDE_CONFIG_DIR or ~/.claude/settings.json,\n" +
-		"$CODEX_HOME or ~/.codex/hooks.json). Other settings and hooks are kept; the\n" +
-		"previous file is saved as <file>.oko.bak. Running it again changes nothing.",
+	Short: "Put oko's hooks into Claude Code / Codex / Antigravity: browser picks join your next message, a finished session closes its tabs",
+	Long: "Installs the UserPromptSubmit (Claude Code / Codex) or PreInvocation (Antigravity)\n" +
+		"hook that hands the agent whatever you picked in the browser (Alt+P) since your\n" +
+		"last message, and (Claude Code) the SessionEnd hook 'oko done --hook' that closes\n" +
+		"a finished session's tabs, and its browser when nobody else uses it. Default:\n" +
+		"user-wide, for every agent whose config dir exists ($CLAUDE_CONFIG_DIR or\n" +
+		"~/.claude/settings.json, $CODEX_HOME or ~/.codex/hooks.json, $GEMINI_CONFIG_DIR\n" +
+		"or ~/.gemini/config/hooks.json). Other settings and hooks are kept; the previous\n" +
+		"file is saved as <file>.oko.bak. Running it again changes nothing.",
 	Args:      cobra.MaximumNArgs(1),
 	ValidArgs: []string{"install", "uninstall", "status"},
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -516,7 +648,7 @@ var hookCmd = &cobra.Command{
 			for _, t := range targets {
 				b, _ := os.ReadFile(t.path)
 				for _, spec := range specsFor(t.agent) {
-					if c := installedCommand(b, spec); c != "" {
+					if c := installedCommandFor(t.agent, b, spec); c != "" {
 						fmt.Fprintf(stdout, "%s %s: installed in %s (%s)\n", t.label(), spec.event, t.path, c)
 					} else {
 						fmt.Fprintf(stdout, "%s %s: not installed (%s); 'oko hook install'\n", t.label(), spec.event, t.path)
@@ -531,8 +663,8 @@ var hookCmd = &cobra.Command{
 
 func init() {
 	f := hookCmd.Flags()
-	f.StringVar(&hookAgents, "agent", "", "claude, codex or all (default: every agent whose config dir exists)")
-	f.BoolVar(&hookProject, "project", false, "this project only: ./.claude/settings.json, ./.codex/hooks.json")
+	f.StringVar(&hookAgents, "agent", "", "claude, codex, antigravity (agy) or all (default: every agent whose config dir exists)")
+	f.BoolVar(&hookProject, "project", false, "this project only: ./.claude/settings.json, ./.codex/hooks.json, ./.agents/hooks.json")
 	f.StringVar(&hookFile, "file", "", "edit this settings/hooks file instead (with one --agent)")
 	f.BoolVar(&hookDryRun, "dry-run", false, "print the resulting file instead of writing it")
 	rootCmd.AddCommand(hookCmd)

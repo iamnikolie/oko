@@ -60,7 +60,8 @@ func TestCheckUploadSecretDirs(t *testing.T) {
 	home := t.TempDir()
 	roots := []string{home, oko}
 	for _, p := range []string{".ssh/id_ed25519", ".aws/credentials", ".gnupg/k", ".oko/extension/client.secret",
-		".claude/x", ".claude-personal/x", ".codex/auth.json", ".config/gh/hosts.yml", ".netrc", ".docker/config.json",
+		".claude/x", ".claude-personal/x", ".codex/auth.json", ".gemini/config/hooks.json", ".gemini/antigravity-cli/installation_id",
+		".config/gh/hosts.yml", ".netrc", ".docker/config.json",
 		".kube/config", ".git-credentials", ".npmrc", ".pypirc", ".password-store/a.gpg", ".azure/x", ".pgpass", ".my.cnf",
 		"Library/Cookies/Cookies.binarycookies", ".zsh_history", ".bash_history", ".python_history"} {
 		f := write(t, filepath.Join(home, p))

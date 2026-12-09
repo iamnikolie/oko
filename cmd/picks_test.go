@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -60,5 +62,57 @@ func TestRenderPicksNonceVaries(t *testing.T) {
 	pk := []chrome.Pick{{Tab: "t", URL: "u", N: 1, Role: "div", Name: "n"}}
 	if renderPicks(pk) == renderPicks(pk) {
 		t.Fatal("nonce is not per render")
+	}
+}
+
+func TestPicksHookRunAntigravity(t *testing.T) {
+	t.Setenv("OKO_HOME", t.TempDir())
+	origOut, origSess := stdout, sessionFlag
+	defer func() { stdout, sessionFlag = origOut, origSess }()
+
+	p, err := chrome.Load("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.AddPick(chrome.Pick{ID: "p1", Tab: "T1", URL: "http://acme.test/", N: 1, Role: "button", Name: "Save"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// invocationNum > 0 must return empty JSON and NOT consume picks.
+	var buf bytes.Buffer
+	stdout = &buf
+	picksHookRun(strings.NewReader(`{"conversationId":"conv-1","hookEventName":"PreInvocation","invocationNum":1}`))
+	if strings.TrimSpace(buf.String()) != "{}" {
+		t.Fatalf("invocationNum=1 output = %q, want {}", buf.String())
+	}
+	if len(unreadPicks(p, "conv-1")) != 1 {
+		t.Fatal("pick was consumed on invocationNum=1")
+	}
+
+	// invocationNum == 0 must return strict Antigravity injectSteps protojson and consume.
+	buf.Reset()
+	picksHookRun(strings.NewReader(`{"conversationId":"conv-1","hookEventName":"PreInvocation","invocationNum":0}`))
+	var resp struct {
+		InjectSteps []struct {
+			SystemMessage struct {
+				SystemMessage string `json:"systemMessage"`
+			} `json:"systemMessage"`
+		} `json:"injectSteps"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &resp); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, buf.String())
+	}
+	if len(resp.InjectSteps) != 1 || !strings.Contains(resp.InjectSteps[0].SystemMessage.SystemMessage, "<oko-picks") {
+		t.Fatalf("unexpected injectSteps: %+v", resp)
+	}
+
+	// Next invocationNum == 0 with no unread picks returns {}.
+	buf.Reset()
+	picksHookRun(strings.NewReader(`{"conversationId":"conv-1","hookEventName":"PreInvocation","invocationNum":0}`))
+	if strings.TrimSpace(buf.String()) != "{}" {
+		t.Fatalf("empty picks output = %q, want {}", buf.String())
 	}
 }

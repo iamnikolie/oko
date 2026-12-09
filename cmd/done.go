@@ -88,6 +88,7 @@ func finishOn(p *chrome.Profile, key string) string {
 			}
 		}
 	}
+	clearSessionMocks(p, key)
 	me.Drop()
 	release()
 	what := fmt.Sprintf("closed %d tab(s)", closed)
@@ -141,13 +142,17 @@ func usedByOther(keys []string, me string) bool {
 func doneHookRun(in io.Reader) {
 	defer func() { _ = recover() }()
 	var hook struct {
-		SessionID string `json:"session_id"`
+		SessionID      string `json:"session_id"`
+		ConversationID string `json:"conversationId"`
 	}
 	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice == 0 {
 		b, _ := io.ReadAll(io.LimitReader(in, 1<<20))
 		_ = json.Unmarshal(b, &hook)
 	}
 	key := strings.TrimSpace(hook.SessionID)
+	if key == "" {
+		key = strings.TrimSpace(hook.ConversationID)
+	}
 	if key == "" {
 		return
 	}

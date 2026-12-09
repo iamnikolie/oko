@@ -44,7 +44,8 @@ Which one: **understand** a page → `read`; **act** on it → `snap` (refs);
 | `oko read [target]` | **the page's substance as markdown** — start here to understand a page. Main content only (main/article/densest block; nav, header, footer, sidebars, buttons, floating layers, related-post cards dropped), headings, lists, code, tables incl. ARIA grids (rowspan expanded), field values; cards/stat tiles compacted to one line (`Orders pending · 1 \| Paid · 0`). `--full` whole page, `--links all\|none` (default: external + title-like links, tracking queries trimmed), `--rows N` per table (50), `--images`, `--max` chars (20000). No model involved |
 | `oko text [target]` | raw readable text of page/element (`--max` chars, default 8000) |
 | `oko html [target]` | outerHTML (`--max` bytes) |
-| `oko shot [target]` | PNG → prints path; Read it to look. `--full` whole page, `-o file` |
+| `oko shot [target]` | PNG → prints path; Read it to look. `--full` whole page, `-o file`, `--diff before.png` pixel diff % + changed bounding boxes + `.diff.png` (`--threshold 8`) |
+| `oko check` | layout audit without screenshots: horizontal overflow + offenders, broken `<img>`, occluded interactive elements, clipped open dialogs (`--fail` exits non-zero on issues) |
 | `oko eval '<js>'` | expression, statements, or function (`() => …`, `async () => …`); promises awaited; DOM nodes print as HTML. `--on <target>` passes the element: `oko eval 'el => el.value' --on e7` |
 
 When a modal dialog (aria-modal / `<dialog>` opened as modal) is open, `snap`
@@ -172,6 +173,10 @@ oko net                        # documents + fetch/xhr so far (static assets hid
 oko net --failed               # HTTP >= 400 and network errors
 oko net --reload --body --filter /api   # reload, capture live with methods + response bodies
 oko net --live 15s --failed    # capture whatever happens for 15s
+oko check [--fail]             # layout audit: horizontal overflow, broken images, occluded controls, clipped dialogs
+oko mock '/api/orders*' --status 500 --body '{"error":"boom"}'  # intercept & mock (dedicated profiles only)
+oko mock '/api/slow' --delay 2s --times 1   # delay or limit matches (--abort failed|timedout|offline)
+oko mock ls | rm <id> | clear [--all]       # clears automatically on 'oko done' or 'oko down'
 ```
 
 `net` without `--reload/--live` reads the page's Resource Timing history: no
@@ -207,10 +212,10 @@ oko picks --clear        # drop all picks and their badges
 oko watch [status|start|stop|on|off]
 ```
 
-With the `UserPromptSubmit` hook (`oko picks --hook`, Claude Code or Codex) picks
-made since the last message arrive with the user's next prompt by themselves.
-`oko hook install` sets it up (`oko hook status` checks); suggest it when the
-user wants to show you elements and it is not installed.
+With the `UserPromptSubmit` (Claude Code / Codex) or `PreInvocation` (Antigravity)
+hook (`oko picks --hook`) picks made since the last message arrive with the user's
+next prompt by themselves. `oko hook install` sets it up (`oko hook status` checks);
+suggest it when the user wants to show you elements and it is not installed.
 Cursor has no such hook (its prompt hook cannot add context): there, when the
 user's message points at something on a page ("this button", "вот это", "here"),
 run `oko picks` before answering — empty output means nothing was picked.

@@ -263,21 +263,40 @@ func followPicks(p *chrome.Profile, me string) error {
 	}
 }
 
-// picksHookRun is the UserPromptSubmit hook: whatever the user picked since
-// the last prompt is printed (Claude Code adds hook stdout to the prompt's
-// context) and marked read. It never starts anything and never fails.
+// picksHookRun is the UserPromptSubmit / PreInvocation hook: whatever the user
+// picked since the last prompt is printed (or returned as Antigravity's
+// injectSteps JSON when invoked from Antigravity's PreInvocation hook) and
+// marked read. It never starts anything and never fails.
 func picksHookRun(in io.Reader) {
 	defer func() { _ = recover() }()
-	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice == 0 {
-		var hook struct {
-			SessionID string `json:"session_id"`
-		}
-		b, _ := io.ReadAll(io.LimitReader(in, 1<<20))
-		if json.Unmarshal(b, &hook) == nil && hook.SessionID != "" {
-			sessionFlag = hook.SessionID
+	var hook struct {
+		SessionID      string `json:"session_id"`
+		ConversationID string `json:"conversationId"`
+		HookEventName  string `json:"hookEventName"`
+		InvocationNum  int    `json:"invocationNum"`
+	}
+	shouldRead := in != os.Stdin
+	if !shouldRead {
+		if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice == 0 {
+			shouldRead = true
 		}
 	}
+	if shouldRead {
+		b, _ := io.ReadAll(io.LimitReader(in, 1<<20))
+		_ = json.Unmarshal(b, &hook)
+	}
+	antigravity := hook.ConversationID != "" || hook.HookEventName == "PreInvocation"
+	if hook.SessionID != "" {
+		sessionFlag = hook.SessionID
+	} else if hook.ConversationID != "" {
+		sessionFlag = hook.ConversationID
+	}
+	if antigravity && hook.InvocationNum > 0 {
+		fmt.Fprintln(stdout, "{}")
+		return
+	}
 	me := sessionKey()
+	var buf strings.Builder
 	for _, name := range chrome.Profiles() {
 		p, err := chrome.Load(name)
 		if err != nil {
@@ -287,9 +306,30 @@ func picksHookRun(in io.Reader) {
 		if len(list) == 0 {
 			continue
 		}
-		fmt.Fprintf(stdout, "The user picked these elements in the oko browser (profile %s) for this message. The ref works with oko commands until the page navigates; Read the shot to see it.\n", name)
-		fmt.Fprint(stdout, renderPicks(list))
+		fmt.Fprintf(&buf, "The user picked these elements in the oko browser (profile %s) for this message. The ref works with oko commands until the page navigates; Read the shot to see it.\n", name)
+		buf.WriteString(renderPicks(list))
 		_ = p.Consume(idsOf(list), me)
+	}
+	if antigravity {
+		if buf.Len() == 0 {
+			fmt.Fprintln(stdout, "{}")
+			return
+		}
+		resp := map[string]any{
+			"injectSteps": []map[string]any{
+				{
+					"systemMessage": map[string]string{
+						"systemMessage": buf.String(),
+					},
+				},
+			},
+		}
+		b, _ := json.Marshal(resp)
+		fmt.Fprintln(stdout, string(b))
+		return
+	}
+	if buf.Len() > 0 {
+		fmt.Fprint(stdout, buf.String())
 	}
 }
 
