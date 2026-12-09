@@ -224,9 +224,24 @@ var (
 
 var clickCmd = &cobra.Command{
 	Use:   "click <target>",
-	Short: "Click an element (ref, text=…, or CSS selector)",
-	Args:  cobra.ExactArgs(1),
+	Short: "Click an element (ref, text=…, or CSS selector); optional --trace and --wait-*",
+	Long: "Clicks an element once and reports signals and visible changes.\n" +
+		"With --trace and/or one post-click expectation (--wait-text, --wait-gone,\n" +
+		"--wait-url), observation is armed before input and shares one --timeout across\n" +
+		"target resolution, dispatch and waiting. On timeout it exits nonzero and keeps\n" +
+		"the partial report (dispatch status, signals, changes and trace).\n\n" +
+		"Examples:\n" +
+		"  oko click e12 --trace\n" +
+		"  oko click e12 --wait-gone '#edit-dialog' --timeout 5s\n" +
+		"  oko click e12 --trace --wait-text 'Saved' --timeout 5s\n\n" +
+		"Success output includes: dispatch: sent, wait: ok (...), signals/changes, trace.\n" +
+		"Timeout output exits nonzero with: dispatch: sent, wait: timeout (...),\n" +
+		"retained signals/changes and trace (e.g. POST /api/save 422).",
+	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if clickObserved() {
+			return runObservedClick(args[0])
+		}
 		return act(func(s *session, p *rod.Page) (string, error) {
 			el, err := element(p, args[0])
 			if err != nil {
@@ -740,6 +755,7 @@ func init() {
 	clickCmd.Flags().BoolVar(&clickDouble, "double", false, "double click")
 	clickCmd.Flags().BoolVar(&clickRight, "right", false, "right click")
 	clickCmd.Flags().StringVar(&clickAt_, "at", "", "click this point inside the element, as fractions of its box: 0.5,0.4 (canvases, images, maps)")
+	registerClickTraceFlags(clickCmd)
 	typeCmd.Flags().StringVar(&typeInto, "into", "", "focus this element first")
 	typeCmd.Flags().BoolVar(&typeSubmit, "submit", false, "press Enter after typing")
 	waitCmd.Flags().StringVar(&waitText, "text", "", "page text contains (case-insensitive)")

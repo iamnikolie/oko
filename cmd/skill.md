@@ -61,7 +61,7 @@ pointer cursor or tabindex (framework buttons).
 
 | command | what |
 |---|---|
-| `oko click <t>` | real mouse click; waits until nothing covers it. `--js` = element.click() through overlays, `--double`, `--right`, `--at 0.5,0.4` = that point of the element's box (canvas, image, map, auto-mask) |
+| `oko click <t>` | real mouse click; waits until nothing covers it. `--js` = element.click() through overlays, `--double`, `--right`, `--at 0.5,0.4` = box fraction; optional `--trace` (overlapping fetch/XHR + new console errors) and one of `--wait-text`, `--wait-gone`, `--wait-url` |
 | `oko fill <t> <value>` | replace value; works for inputs, textarea, contenteditable, `<select>` (option label or value), checkbox/radio/switch (`true`/`false`), date/time/color |
 | `oko type <text>` | insert at cursor without clearing; `--into <t>` focus first, `--submit` press Enter |
 | `oko press <keys>...` | `Enter`, `Tab`, `Escape`, `Shift+Tab`, `Control+a`, `Meta+Enter`, `ArrowDown`… in order |
@@ -94,6 +94,44 @@ changes:
   navigation prints `→ url` and `new page: N elements` (then `snap`).
 - `-s/--snap` prints the full snapshot instead; `--no-diff` skips the report.
 - Also reported: a new tab it switched to (from `target=_blank`), JS dialogs.
+
+**Tracing a click and waiting for its outcome** (form submits — avoids duplicate retries):
+
+```sh
+oko click e12 --trace
+oko click e12 --wait-gone '#edit-dialog' --timeout 5s
+oko click e12 --trace --wait-text 'Saved' --timeout 5s
+```
+
+At most one click is sent; one `--timeout` covers target resolution, dispatch and waiting.
+Observation is armed before input (excluding historical console errors and earlier transient
+text, catching transient post-click text). `--trace` reports fetch/XHR method, URL, status,
+error or `pending` (no headers/bodies) and new console errors/exceptions observed during the
+action. Specify at most one `--wait-*` flag. An HTTP error is reported as evidence and does
+not by itself fail `--trace`.
+
+Success example:
+
+```
+clicked button#save "Save"
+dispatch: sent
+wait: ok (#edit-dialog hidden)
+dialog closed; page has 14 elements ('oko snap' to see them)
+trace (observed during action):
+  POST http://localhost:5173/api/save  200  18ms
+```
+
+Timeout example (exits nonzero, retains partial report — do not blindly retry when `dispatch: sent`):
+
+```
+clicked button#save "Save"
+dispatch: sent
+wait: timeout (#edit-dialog still visible)
+signals: message "Invalid email"
+trace (observed during action):
+  POST http://localhost:5173/api/save  422  14ms
+oko: timed out after 5s waiting for gone "#edit-dialog": #edit-dialog still visible
+```
 
 **Dialogs** (alert/confirm/prompt/beforeunload) are answered automatically
 during any command and printed (`dialog confirm "Delete?" → accepted`).
