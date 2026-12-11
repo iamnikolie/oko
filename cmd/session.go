@@ -243,7 +243,7 @@ func (s *session) page() (*rod.Page, error) {
 				"use --tab <id>, or hand over another tab", s.prof.Name)
 		}
 		if t == nil {
-			p, err := s.b.Page(proto.TargetCreateTarget{URL: "about:blank", Background: true})
+			p, err := s.b.Page(proto.TargetCreateTarget{URL: "about:blank", NewWindow: s.newTargetWindow(), Background: true})
 			if err != nil {
 				return nil, err
 			}

@@ -187,7 +187,7 @@ profile's default): `click`/`hover` scroll by wheel, move the mouse along a
 curved path and press at a random point inside the element; `fill`/`type`
 type with uneven rhythm; `scroll` uses wheel ticks with reading pauses, and
 `scroll bottom --human` keeps going while an infinite list loads. Slower
-(~1–3 s per action). A hidden tab is activated first (raises Chrome): Chrome acks
+(~1–3 s per action). A hidden tab is activated first, and the foreground goes straight back to the app you were in: Chrome acks
 streamed mouse/wheel events only on a painted frame, so they would hang there. It does not replace pacing: on LinkedIn-like sites keep
 page loads few and spaced (seconds to tens of seconds apart), read-only unless
 the user asked for an action.
@@ -432,6 +432,8 @@ oko ext release          # give back this Chrome profile's tabs;  oko ext unpair
   appends them as `## Frame f1: Title`. Frame numbers come from the latest
   snap/read of the page. In a handed-over tab of your own Chrome, frames of
   another site are listed but not driven (the tab is bound to its site).
-- Screenshots of a background tab bring it to front first.
+- A tab oko opens for a session gets its own background window, so it stays painted and
+  is never activated. A hidden tab (minimized window) is activated for a screenshot, then
+  the foreground goes straight back to the app you were in.
 - The profile's Chrome has a debugging port on 127.0.0.1: any local process can
   drive it. Do not log that profile into banking or primary email.

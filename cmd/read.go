@@ -407,9 +407,10 @@ var shotCmd = &cobra.Command{
 				return err
 			}
 			// Only a hidden tab needs activating to paint; activating raises
-			// Chrome over whatever the user is doing, so avoid it otherwise.
+			// Chrome over whatever the user is doing, so avoid it otherwise
+			// and hand the foreground straight back when it is needed.
 			if r, err := p.Eval(`() => document.visibilityState`); err == nil && r.Value.Str() == "hidden" {
-				_ = proto.TargetActivateTarget{TargetID: p.TargetID}.Call(s.b)
+				s.activateQuietly(p.TargetID)
 			}
 			var img []byte
 			if len(args) == 1 {

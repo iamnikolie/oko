@@ -449,3 +449,18 @@ func (p *Profile) launch(ctx context.Context, headless bool) (string, error) {
 	}
 	return "", fmt.Errorf("chrome did not open its debugging port within 20s; see %s. A browser installed a moment ago may be waiting for macOS to confirm its first launch: open %s once by hand. Or this profile is open in another Chrome window", p.LogPath(), appBundle(bin))
 }
+
+// FrontmostPID is the pid of the app the user is looking at (macOS), or 0.
+func FrontmostPID() int {
+	if runtime.GOOS != "darwin" {
+		return 0
+	}
+	return frontmostPID()
+}
+
+// Refocus hands the foreground back to pid (macOS).
+func Refocus(pid int) {
+	if runtime.GOOS == "darwin" && pid > 0 {
+		refocus(pid)
+	}
+}

@@ -63,7 +63,7 @@ func viewportSize(p *rod.Page) (float64, float64) {
 // only --human hung. Activating raises Chrome, so only do it when hidden.
 func (s *session) ensureVisible(p *rod.Page) {
 	if r, err := p.Eval(`() => document.visibilityState`); err == nil && r.Value.Str() == "hidden" {
-		_ = proto.TargetActivateTarget{TargetID: p.TargetID}.Call(s.b)
+		s.activateQuietly(p.TargetID)
 		for i := 0; i < 20; i++ {
 			if r, err := p.Eval(`() => document.visibilityState`); err != nil || r.Value.Str() != "hidden" {
 				return
