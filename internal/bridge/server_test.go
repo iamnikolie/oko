@@ -779,3 +779,64 @@ func TestFramePinned(t *testing.T) {
 		}
 	}
 }
+
+// TestTabGapAndGone: a held tab the extension lists for a moment without a
+// target (its page being swapped in a navigation) stays under its id with its
+// sessions; a tab that leaves the list, or gets a new id, is explained to the
+// commands that still name it.
+func TestTabGapAndGone(t *testing.T) {
+	b := newTestBridge(t)
+	e := paired(t, b)
+	c := dialCDP(t, b)
+	e.tabs(t, false, Tab{TabID: 7, TargetID: "T7AAAAAA", URL: "https://a.example/", Title: "A", Pin: "a.example"},
+		Tab{TabID: 8, TargetID: "T8BBBBBB", URL: "https://a.example/b", Title: "B", Pin: "a.example"})
+	waitUntil(t, func() bool { return len(b.srv.Status(DefaultName).Tabs) == 2 })
+	r, err := c.call(t, "", "Target.attachToTarget", map[string]interface{}{"targetId": "T7AAAAAA", "flatten": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := r["sessionId"].(string)
+
+	// A gap: no target id for tab 7 in one list.
+	e.tabs(t, false, Tab{TabID: 7, URL: "https://a.example/?q=1", Title: "A", Pin: "a.example"},
+		Tab{TabID: 8, TargetID: "T8BBBBBB", URL: "https://a.example/b", Title: "B", Pin: "a.example"})
+	waitUntil(t, func() bool {
+		st := b.srv.Status(DefaultName)
+		return len(st.Tabs) == 2 && st.Tabs[0].URL+st.Tabs[1].URL != "https://a.example/https://a.example/b"
+	})
+	if _, err := c.call(t, sid, "Runtime.evaluate", map[string]string{"expression": "1"}); err != nil {
+		t.Fatalf("session lost over a target gap: %v", err)
+	}
+	r, err = c.call(t, "", "Target.getTargetInfo", map[string]string{"targetId": "T7AAAAAA"})
+	if err != nil || r["targetInfo"].(map[string]interface{})["url"] != "https://a.example/?q=1" {
+		t.Fatalf("tab over a gap: %v %v", r, err)
+	}
+
+	// Let go of by the extension: the reason reaches whoever names the tab.
+	e.send(map[string]interface{}{"ev": "tabs", "tabs": []Tab{{TabID: 8, TargetID: "T8BBBBBB", URL: "https://a.example/b", Pin: "a.example"}},
+		"released": map[string]string{"7": "it left a.example for b.example"}})
+	waitUntil(t, func() bool { return len(b.srv.Status(DefaultName).Tabs) == 1 })
+	for _, m := range []string{"Target.getTargetInfo", "Target.attachToTarget", "Target.activateTarget"} {
+		if _, err := c.call(t, "", m, map[string]interface{}{"targetId": "T7AAAAAA", "flatten": true}); err == nil ||
+			!strings.Contains(err.Error(), "tab t7aaaa is no longer handed to oko: it left a.example for b.example") {
+			t.Errorf("%s on a released tab: %v", m, err)
+		}
+	}
+	if g := b.srv.Status(DefaultName).Gone; len(g) != 1 || g[0].TargetID != "T7AAAAAA" {
+		t.Fatalf("gone %+v", g)
+	}
+
+	// A new target id for a held tab: the old id says where it went.
+	e.tabs(t, false, Tab{TabID: 8, TargetID: "T9CCCCCC", URL: "https://a.example/b", Pin: "a.example"})
+	waitUntil(t, func() bool {
+		st := b.srv.Status(DefaultName)
+		return len(st.Tabs) == 1 && st.Tabs[0].TargetID == "T9CCCCCC"
+	})
+	if _, err := c.call(t, "", "Target.getTargetInfo", map[string]string{"targetId": "T8BBBBBB"}); err == nil || !strings.Contains(err.Error(), "it is now tab t9cccc") {
+		t.Fatalf("old id of a moved tab: %v", err)
+	}
+	// A tab never handed over keeps the plain CDP answer.
+	if _, err := c.call(t, "", "Target.getTargetInfo", map[string]string{"targetId": "NOPE"}); err == nil || !strings.Contains(err.Error(), "No target with given id found") {
+		t.Fatalf("unknown id: %v", err)
+	}
+}

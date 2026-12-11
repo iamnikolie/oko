@@ -170,7 +170,8 @@ binary) closes that gap: you hand a tab over in its popup, and `oko -p mine …`
 drives that tab through a bridge on 127.0.0.1 — the same commands, your logins.
 oko only ever sees tabs you handed over, and each stays on the site it was
 handed over on: oko cannot send it to another site, and lets go of it when the
-page goes to one (hand it over again there). Frames of other sites inside it
+page goes to one (hand it over again there); a command that names such a tab,
+and `oko ext status`, say why it was let go. Frames of other sites inside it
 (an embedded widget, or one a command adds) are listed but not driven, and
 input goes only to the page itself: such a tab takes no raw input from oko;
 `click`, `hover`, `type`, `fill` and `press` name an element, and the

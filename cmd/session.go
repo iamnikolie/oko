@@ -204,6 +204,41 @@ func matchTab(ts []*proto.TargetTargetInfo, prefix string) (*proto.TargetTargetI
 	return nil, fmt.Errorf("tab prefix %q is ambiguous", prefix)
 }
 
+// matchTab is matchTab, and on an extension profile it says why a tab the
+// prefix names is no longer handed to oko, when the bridge knows.
+func (s *session) matchTab(ts []*proto.TargetTargetInfo, prefix string) (*proto.TargetTargetInfo, error) {
+	t, err := matchTab(ts, prefix)
+	if err == nil || len(prefix) < minTabPrefix || s.prof == nil || !s.prof.State.Extension {
+		return t, err
+	}
+	if why := goneTab(s.prof.Name, prefix); why != "" {
+		return nil, fmt.Errorf("tab %s is no longer handed to oko: %s", strings.ToLower(prefix), why)
+	}
+	return t, err
+}
+
+// goneTab is why the bridge of extension profile name let go of the tab
+// whose id starts with prefix, or "".
+func goneTab(name, prefix string) string {
+	c, err := extClient(name)
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	st, err := c.Status(ctx)
+	if err != nil {
+		return ""
+	}
+	prefix = strings.ToLower(prefix)
+	for i := len(st.Gone) - 1; i >= 0; i-- {
+		if strings.HasPrefix(strings.ToLower(st.Gone[i].TargetID), prefix) {
+			return st.Gone[i].Reason
+		}
+	}
+	return ""
+}
+
 // page resolves the tab to act on: --tab, else this session's current tab,
 // else a tab nobody owns (the shared default session) or a fresh one.
 func (s *session) page() (*rod.Page, error) {
@@ -222,7 +257,7 @@ func (s *session) page() (*rod.Page, error) {
 	s.pruneSeen(live)
 	var t *proto.TargetTargetInfo
 	if tabFlag != "" {
-		if t, err = matchTab(ts, tabFlag); err != nil {
+		if t, err = s.matchTab(ts, tabFlag); err != nil {
 			return nil, err
 		}
 		if err := s.checkForeign(t.TargetID); err != nil {

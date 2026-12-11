@@ -65,7 +65,9 @@ type Status struct {
 	Browser  string `json:"browser,omitempty"`
 	AllowNew bool   `json:"allow_new_tabs"`
 	Tabs     []Tab  `json:"tabs"`
-	Clients  int    `json:"clients"` // oko commands attached, every profile
+	// Gone: tabs that left the list lately, and why (newest last).
+	Gone    []GoneTab `json:"gone,omitempty"`
+	Clients int       `json:"clients"` // oko commands attached, every profile
 	// Replace: this bridge takes /control/replace, so a newer oko can swap
 	// it out only while it is idle (see Server.replace). A bridge without it
 	// is never stopped by Ensure.
@@ -429,6 +431,7 @@ func (s *Server) Status(name string) Status {
 	st.Connected, st.Ready = h.ext != nil, h.ext != nil && h.tabsSeen
 	st.AllowNew, st.Version, st.Browser, st.ExtBuild = h.allowNew, h.version, h.product, h.extBuild
 	st.Tabs = h.tabListLocked()
+	st.Gone = append([]GoneTab(nil), h.gone...)
 	h.mu.Unlock()
 	s.mu.Lock()
 	hubs := make([]*hub, 0, len(s.hubs))

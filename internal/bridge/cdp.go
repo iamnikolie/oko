@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -182,7 +183,7 @@ func (s *hub) browserCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
 	case "Target.getTargetInfo":
 		t := s.tabByTarget(p.TargetID)
 		if t == nil {
-			return nil, &cdpError{Code: -32602, Message: "No target with given id found"}
+			return nil, s.goneError(p.TargetID)
 		}
 		return marshal(map[string]interface{}{"targetInfo": targetInfo(*t)})
 	case "Target.attachToTarget":
@@ -194,6 +195,8 @@ func (s *hub) browserCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
 				return nil, &cdpError{Code: -32000, Message: why}
 			}
 			vs.tabID, vs.child = f.tabID, f.session
+		} else if s.goneReason(p.TargetID) != "" {
+			return nil, s.goneError(p.TargetID)
 		} else {
 			return nil, &cdpError{Code: -32602, Message: "tab " + short(p.TargetID) + " is not handed to oko (only tabs given in the oko extension popup can be driven)"}
 		}
@@ -252,7 +255,7 @@ func (s *hub) browserCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
 	case "Target.closeTarget":
 		t := s.tabByTarget(p.TargetID)
 		if t == nil {
-			return nil, &cdpError{Code: -32602, Message: "No target with given id found"}
+			return nil, s.goneError(p.TargetID)
 		}
 		if _, err := s.extCall(ctx, extReq{Op: "closeTab", TabID: t.TabID}); err != nil {
 			return nil, err
@@ -261,7 +264,7 @@ func (s *hub) browserCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
 	case "Target.activateTarget":
 		t := s.tabByTarget(p.TargetID)
 		if t == nil {
-			return nil, &cdpError{Code: -32602, Message: "No target with given id found"}
+			return nil, s.goneError(p.TargetID)
 		}
 		_, err := s.extCall(ctx, extReq{Op: "activateTab", TabID: t.TabID})
 		return nil, err
@@ -595,8 +598,10 @@ func (s *hub) routeEvent(tabID int, child, method string, params json.RawMessage
 }
 
 // updateTabs takes the extension's list of handed-over tabs and tells
-// clients what appeared, changed or went away.
-func (s *hub) updateTabs(list []Tab, allowNew bool) {
+// clients what appeared, changed or went away. released says, by Chrome tab
+// id, why the extension let go of a tab; a tab that left the list keeps that
+// reason for the commands that still name it.
+func (s *hub) updateTabs(list []Tab, allowNew bool, released map[string]string) {
 	s.mu.Lock()
 	s.tabsSeen = true
 	s.allowNew = allowNew
@@ -608,11 +613,20 @@ func (s *hub) updateTabs(list []Tab, allowNew bool) {
 	}
 	for i := range list {
 		t := list[i]
+		old := s.tabs[t.TabID]
 		if t.TargetID == "" {
-			continue
+			// Chrome had no target for the tab at that moment (a page
+			// being swapped in a navigation): a tab oko holds stays, under
+			// its id, until the extension says it let go of it.
+			if old == nil {
+				continue
+			}
+			t.TargetID = old.TargetID
 		}
 		next[t.TabID] = &t
-		old := s.tabs[t.TabID]
+		if old != nil && old.TargetID != t.TargetID {
+			s.forgetLocked(old.TargetID, "Chrome gave its page a new id: it is now tab "+short(t.TargetID)+" (see 'oko tabs')")
+		}
 		switch {
 		case old == nil:
 			events = append(events, cdpEvent{Method: "Target.targetCreated", Params: map[string]interface{}{"targetInfo": targetInfo(t)}})
@@ -643,6 +657,11 @@ func (s *hub) updateTabs(list []Tab, allowNew bool) {
 				delete(s.frames, fid)
 			}
 		}
+		why := released[strconv.Itoa(id)]
+		if why == "" {
+			why = "the extension no longer lists it (the tab was closed or taken back)"
+		}
+		s.forgetLocked(old.TargetID, why)
 		events = append(events, cdpEvent{Method: "Target.targetDestroyed", Params: map[string]string{"targetId": old.TargetID}})
 	}
 	s.tabs = next

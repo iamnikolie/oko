@@ -482,7 +482,7 @@ oko ext pair             # once: prints a code + the folder to "Load unpacked"; 
 oko -p mine tabs         # only the tabs the user handed over
 oko -p mine snap         # every per-tab command works as usual: open, snap, read, text, html, shot, eval,
                          #   click, fill, type, press, hover, scroll, upload, wait, tab, close, console, net, perf, record
-oko ext status           # bridge, pairing, link, handed-over tabs; every paired Chrome profile
+oko ext status           # bridge, pairing, link, handed-over tabs, tabs let go of lately and why; every paired Chrome profile
 oko ext release          # give back this Chrome profile's tabs;  oko ext unpair / oko ext stop (every profile + bridge)
 ```
 
@@ -497,7 +497,10 @@ oko ext release          # give back this Chrome profile's tabs;  oko ext unpair
   press "Give this tab to oko". Never ask them to hand over banking or email.
 - A handed-over tab is bound to its site (host): `open` to another site is
   refused ("bound to"), and when the page itself goes to another site (a link,
-  a redirect, a login on another domain) oko lets go of the tab. Frames of
+  a redirect, a login on another domain) oko lets go of the tab. `open` on the
+  same site keeps it, with the same id. A command naming a tab oko let go of
+  says why ("tab e30f17 is no longer handed to oko: it left …"); `oko ext
+  status` lists the last ones. Frames of
   other sites inside it are not driven: `snap` lists them as
   `(not driven: this frame shows …)` and their refs are refused. Input goes
   only to the page itself: `click`/`fill`/`type` on an element in any frame

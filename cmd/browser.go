@@ -290,7 +290,7 @@ var tabCmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
-			t, err := matchTab(ts, args[0])
+			t, err := s.matchTab(ts, args[0])
 			if err != nil {
 				return err
 			}
@@ -442,7 +442,7 @@ var closeCmd = &cobra.Command{
 				if err != nil {
 					return err
 				}
-				t, err := matchTab(ts, args[0])
+				t, err := s.matchTab(ts, args[0])
 				if err != nil {
 					return err
 				}

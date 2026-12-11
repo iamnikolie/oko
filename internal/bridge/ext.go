@@ -75,13 +75,14 @@ type extMsg struct {
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  *extError       `json:"error,omitempty"`
 
-	Ev        string          `json:"ev,omitempty"`
-	TabID     int             `json:"tabId,omitempty"`
-	SessionID string          `json:"sessionId,omitempty"`
-	Method    string          `json:"method,omitempty"`
-	Params    json.RawMessage `json:"params,omitempty"`
-	Tabs      []Tab           `json:"tabs,omitempty"`
-	AllowNew  bool            `json:"allowNew,omitempty"`
+	Ev        string            `json:"ev,omitempty"`
+	TabID     int               `json:"tabId,omitempty"`
+	SessionID string            `json:"sessionId,omitempty"`
+	Method    string            `json:"method,omitempty"`
+	Params    json.RawMessage   `json:"params,omitempty"`
+	Tabs      []Tab             `json:"tabs,omitempty"`
+	Released  map[string]string `json:"released,omitempty"` // Chrome tab id → why the extension let go of it
+	AllowNew  bool              `json:"allowNew,omitempty"`
 }
 
 func (e *extConn) send(v interface{}) error {
@@ -253,7 +254,7 @@ func (s *hub) fromExt(e *extConn, m extMsg) {
 			ch <- m
 		}
 	case m.Ev == "tabs":
-		s.updateTabs(m.Tabs, m.AllowNew)
+		s.updateTabs(m.Tabs, m.AllowNew, m.Released)
 	case m.Ev == "cdp":
 		s.routeEvent(m.TabID, m.SessionID, m.Method, m.Params)
 	}

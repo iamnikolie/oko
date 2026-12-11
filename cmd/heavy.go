@@ -132,7 +132,7 @@ var reviveCmd = &cobra.Command{
 			if id == "" {
 				return fmt.Errorf("no current tab; give a tab id from 'oko tabs'")
 			}
-			t, err := matchTab(ts, id)
+			t, err := s.matchTab(ts, id)
 			if err != nil {
 				return err
 			}

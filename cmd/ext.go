@@ -209,6 +209,7 @@ func printExtStatus(st bridge.Status, profile string) {
 			fmt.Fprintf(stdout, " %s oko -p %s: %s\n", mark, l.Name, state)
 		}
 	}
+	defer printGone(st.Gone)
 	if len(st.Tabs) == 0 {
 		fmt.Fprintln(stdout, "tabs handed to oko: none (click the oko icon on a tab → \"Give this tab to oko\")")
 		return
@@ -220,6 +221,18 @@ func printExtStatus(st bridge.Status, profile string) {
 			own = " (opened by oko)"
 		}
 		fmt.Fprintf(stdout, "  %s  %s  %s%s\n", strings.ToLower(t.TargetID[:min(6, len(t.TargetID))]), trunc(t.Title, 50), t.URL, own)
+	}
+}
+
+// printGone lists the last few tabs oko was let go of, and why.
+func printGone(gone []bridge.GoneTab) {
+	if len(gone) == 0 {
+		return
+	}
+	fmt.Fprintln(stdout, "let go of lately:")
+	for i := len(gone) - 1; i >= 0 && i >= len(gone)-3; i-- {
+		id := strings.ToLower(gone[i].TargetID[:min(6, len(gone[i].TargetID))])
+		fmt.Fprintf(stdout, "  %s  %s\n", id, gone[i].Reason)
 	}
 }
 

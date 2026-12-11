@@ -613,27 +613,50 @@ async function targetIds() {
   return map;
 }
 
+// seen: tabId -> the tab as last listed. Chrome can briefly have no target,
+// or no tab, for a tab whose page is being swapped in a navigation; a held
+// tab is then listed as it last was, and the list is sent again shortly
+// (gaps counts those retries). Leaving it out would tell oko the tab is gone.
+const seen = new Map();
+let gaps = 0;
+const GAP_RETRY_MS = 250;
+const GAP_RETRIES = 40;
+
 async function tabList() {
   await load();
   const ids = await targetIds();
   const out = [];
+  let gap = false;
   for (const [tabId, v] of controlled) {
-    try {
-      const t = await chrome.tabs.get(tabId);
-      out.push({ tabId, targetId: ids.get(tabId) || '', url: t.url || t.pendingUrl || '', title: t.title || '', own: !!v.own, pin: v.own ? '' : v.pin || '' });
-    } catch { /* closing */ }
+    const last = seen.get(tabId);
+    let t = null;
+    try { t = await chrome.tabs.get(tabId); } catch { /* closing, or being swapped */ }
+    const targetId = ids.get(tabId) || '';
+    if (!t || !targetId) gap = true;
+    if (!t && !last) continue;
+    const e = {
+      tabId, targetId: targetId || (last ? last.targetId : ''),
+      url: t ? t.url || t.pendingUrl || '' : last.url, title: t ? t.title || '' : last.title,
+      own: !!v.own, pin: v.own ? '' : v.pin || '',
+    };
+    if (e.targetId) seen.set(tabId, e);
+    out.push(e);
   }
-  return out;
+  for (const tabId of seen.keys()) if (!controlled.has(tabId)) seen.delete(tabId);
+  gaps = gap ? gaps + 1 : 0;
+  return { tabs: out, gap };
 }
 
 let pushTimer = null;
-function pushTabs() {
+function pushTabs(ms = 50) {
   clearTimeout(pushTimer);
   pushTimer = setTimeout(async () => {
     if (link !== 'on') return;
     const { allowNew } = await settings();
-    send({ ev: 'tabs', tabs: await tabList(), allowNew });
-  }, 50);
+    const { tabs, gap } = await tabList();
+    send({ ev: 'tabs', tabs, allowNew, released: Object.fromEntries(lastRelease) });
+    if (gap && gaps <= GAP_RETRIES) pushTabs(GAP_RETRY_MS);
+  }, ms);
 }
 
 function send(msg) {
@@ -1084,6 +1107,19 @@ async function closeIdle(now = Date.now()) {
   return idle.length;
 }
 
+// tabNow is the tab as Chrome has it now. Chrome can briefly have no tab for
+// a tab whose page is being swapped in a navigation, so it asks a few times.
+async function tabNow(tabId) {
+  for (let i = 0; ; i++) {
+    try {
+      return await chrome.tabs.get(tabId);
+    } catch {
+      if (i >= 20 || !controlled.has(tabId)) throw new Error('Chrome has no such tab any more (it was closed or replaced)');
+      await new Promise((ok) => setTimeout(ok, 100));
+    }
+  }
+}
+
 async function op(m) {
   await load();
   const mine = (tabId) => {
@@ -1097,7 +1133,7 @@ async function op(m) {
       // redirect, script): check the site it shows now, not the one it was
       // handed over on.
       const v = controlled.get(m.tabId);
-      const now = await chrome.tabs.get(m.tabId);
+      const now = await tabNow(m.tabId);
       const left = leftPin(v, now.url || '');
       if (left) {
         await releaseTab(m.tabId, left);
@@ -1130,7 +1166,7 @@ async function op(m) {
         await releaseTab(tab.id, DROP_REASON);
         throw new Error('the link closed while the tab was opening');
       }
-      const t = (await tabList()).find((x) => x.tabId === tab.id);
+      const t = (await tabList()).tabs.find((x) => x.tabId === tab.id);
       return t;
     }
     case 'closeTab':
@@ -1160,7 +1196,7 @@ export async function state() {
     link, linkError, linkCause, paired: !!s.key, port: s.port, allowNew: s.allowNew,
     build: BUILD, bridgeBuild, buildNote,
     profile: okoProfile || (await chrome.storage.local.get('okoProfile')).okoProfile || '',
-    tabs: await tabList(),
+    tabs: (await tabList()).tabs,
     released: Object.fromEntries(lastRelease), dropped,
   };
 }
@@ -1203,10 +1239,24 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   if (tabId === undefined || !controlled.has(tabId)) return;
   controlled.delete(tabId);
   children.delete(tabId);
-  lastRelease.set(tabId, reason === 'canceled_by_user' ? 'debugging cancelled in Chrome’s bar' : reason);
+  lastRelease.set(tabId, detachReason(reason));
   save();
   paintTab(tabId);
   pushTabs();
+});
+
+// detachReason puts why Chrome detached oko from a tab in plain words.
+function detachReason(reason) {
+  if (reason === 'canceled_by_user') return 'debugging cancelled in Chrome’s bar';
+  if (reason === 'target_closed') return 'Chrome closed the page oko was attached to (the tab was closed, crashed or replaced); hand it over again';
+  return 'Chrome detached oko from it (' + reason + '); hand it over again';
+}
+
+// A tab Chrome swaps for another (a prerendered or discarded page) gets a new
+// tab id that was never handed over: oko lets go of the old one and says so.
+chrome.tabs.onReplaced.addListener((added, removed) => {
+  if (!controlled.has(removed)) return;
+  letGo(removed, 'Chrome replaced the tab with another one (tab ' + added + '); hand that one over to go on');
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
