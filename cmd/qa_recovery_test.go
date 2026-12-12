@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -76,5 +77,27 @@ func TestQACompareCauses(t *testing.T) {
 	}
 	if _, err := qaDependencies([]qaCase{{ID: "X", Depends: []string{"Y"}}, {ID: "Y", Depends: []string{"X"}}}, []qaCase{{ID: "X"}}); err == nil {
 		t.Fatal("cycle")
+	}
+}
+
+func TestQAStalePointer(t *testing.T) {
+	dir := t.TempDir()
+	q := qaProject{root: dir, active: filepath.Join(dir, "active"), r: qaRun{ID: "done", Schema: 2, Status: qaPass}}
+	if err := os.MkdirAll(q.dir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"done", "gone"} {
+		if err := os.WriteFile(q.active, []byte(id), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.resume(); !errors.Is(err, errQAStale) {
+			t.Fatal(id, err)
+		}
+		if _, err := os.Stat(q.active); !os.IsNotExist(err) {
+			t.Fatal(id, "pointer kept")
+		}
 	}
 }

@@ -407,6 +407,10 @@ func qaPreRun(cmd *cobra.Command, args []string) error {
 	}
 	if err = q.resume(); err != nil {
 		unlock()
+		if errors.Is(err, errQAStale) {
+			fmt.Fprintln(stderr, "oko:", err)
+			return checkExtSupport(cmd)
+		}
 		return err
 	}
 	if q.r.Automated {

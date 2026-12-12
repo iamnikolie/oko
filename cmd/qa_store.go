@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -284,17 +285,26 @@ func (q *qaProject) readRun(id string) (qaRun, error) {
 	}
 	return r, err
 }
+
+// errQAStale reports an active-run pointer to a run that is no longer running.
+var errQAStale = errors.New("stale QA run pointer")
+
 func (q *qaProject) resume() error {
 	b, err := os.ReadFile(q.active)
 	if err != nil {
 		return fmt.Errorf("no active QA run in this session: %w", err)
 	}
 	q.r, err = q.readRun(string(b))
-	if err != nil {
-		return err
+	if errors.Is(err, fs.ErrNotExist) || err == nil && q.r.Status != qaRunning {
+		// A crash between finishing the run and removing the pointer, or a
+		// deleted run folder, must not lock every later command.
+		if rmErr := os.Remove(q.active); rmErr != nil && !os.IsNotExist(rmErr) {
+			return rmErr
+		}
+		return fmt.Errorf("%w: run %s is finished or missing, pointer cleared", errQAStale, b)
 	}
-	if q.r.Status != qaRunning {
-		return errors.New("run already finished")
+	if err != nil {
+		return fmt.Errorf("active QA run %s: %w; remove %s to discard it", b, err, q.active)
 	}
 	if err = qaBase(q.r.Base); err != nil {
 		return err
@@ -307,7 +317,9 @@ func (q *qaProject) start(name string, video bool) error {
 }
 func (q *qaProject) startRun(name string, video bool, id string) error {
 	if _, e := os.Stat(q.active); !os.IsNotExist(e) {
-		return errors.New("QA run already active, use qa run status or qa run finish")
+		if err := q.resume(); !errors.Is(err, errQAStale) {
+			return errors.New("QA run already active, use qa run status or qa run finish")
+		}
 	}
 	now := time.Now().UTC()
 	q.r = qaRun{Schema: 2, Runner: version, Environment: os.Getenv("OKO_QA_ENVIRONMENT"), ID: id, Name: name, Started: now, Build: qaBuild(), Base: q.cfg.Base, Status: qaRunning, Roles: q.cfg.Roles, Role: q.cfg.Roles[0], Screens: q.cfg.Screens, Video: q.cfg.Video || video, Mask: q.cfg.Mask}
