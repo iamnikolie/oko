@@ -1,0 +1,30 @@
+# Advisory until three clean candidates and seeded controls have been reviewed.
+# Configure OKO_QA_ENVIRONMENT in the project for the actual schema and seed.
+oko-qa:
+  stage: test
+  allow_failure: true
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - export OKO_SESSION="ci-$CI_JOB_ID" OKO_QA_BUILD="$CI_COMMIT_SHA"
+    - mkdir -p oko-result
+    - |
+      set -eu
+      : "${OKO_QA_ENVIRONMENT:?Set the deployed environment revision}"
+      oko qa plan --suite regression > oko-result/plan.json
+      rc=0
+      oko qa run --strict --suite regression > oko-result/result.json || rc=$?
+      id=$(python3 -c 'import json,re; r=json.load(open("oko-result/result.json")); print(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}",r["run"]).group())')
+      cp ".qa/runs/$id/junit.xml" oko-result/junit.xml
+      oko qa triage "$id" > oko-result/triage.json
+      oko qa decision "$id" > oko-result/decision.json || rc=1
+      exit "$rc"
+  after_script:
+    - export OKO_SESSION="ci-$CI_JOB_ID"
+    - if oko qa run status >/dev/null 2>&1; then oko qa run finish || true; fi
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths: [oko-result/]
+    reports:
+      junit: oko-result/junit.xml

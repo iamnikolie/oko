@@ -26,6 +26,17 @@ archives:
     files:
       - README.md
       - LICENSE
+      - agents/qa-engineer.toml
+      - agents/qa-engineer/SKILL.md
+      - agents/qa-engineer/agents/openai.yaml
+      - cmd/skill.md
+      - examples/qa/*.py
+      - examples/qa/*.yaml
+      - examples/qa/*.html
+      - examples/qa/install.sh
+      - examples/qa/README.md
+      - e2e/testdata/actions.html
+      - e2e/testdata/qa-controls.html
 
 checksum:
   name_template: checksums.txt

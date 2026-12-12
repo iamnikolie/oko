@@ -197,6 +197,15 @@ func (opts actionOptions) gone() string {
 // renders results. Replay and batch keep one page and one overall deadline.
 func executeAction(s *session, p *rod.Page, a actionRequest, opts actionOptions, rep *clickOutcomeReport) error {
 	deadline, budget, expSpec := opts.deadline, timeout, opts.expect
+	if qaActive != nil {
+		opts.sequence = true
+		defer func() {
+			qaActive.e.Dispatch = rep.Dispatch
+			if rep.ValueStatus != "" && rep.Error == "" {
+				qaActive.e.Actual = "value " + rep.ValueStatus
+			}
+		}()
+	}
 	var err error
 	rep.Dispatch = dispatchUnsent.String()
 	if opts.structured {

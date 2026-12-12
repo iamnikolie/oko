@@ -18,9 +18,10 @@ import (
 )
 
 type session struct {
-	ctx  context.Context
-	prof *chrome.Profile
-	b    *rod.Browser
+	qaPage *rod.Page
+	ctx    context.Context
+	prof   *chrome.Profile
+	b      *rod.Browser
 	// me is the caller: its current tab and the tabs it owns.
 	me *chrome.Session
 	// owners maps tab id to the owning session key (lazy, see owner).
@@ -80,7 +81,7 @@ func connect(ctx context.Context, launch bool) (*session, error) {
 			return nil, errNotRunning
 		}
 		launched = true
-		ws, err = p.Launch(ctx, p.State.Headless)
+		ws, err = p.Launch(ctx, p.State.Headless || qaActive != nil)
 		if err != nil {
 			return nil, err
 		}
@@ -127,7 +128,11 @@ func runGrace(grace time.Duration, fn func(s *session) error) error {
 	// The element picker and the idle reaper ride along with the browser.
 	_ = ensureWatch(s.prof, false)
 	used(s.prof)
-	err = fn(s)
+	if qaActive != nil {
+		err = qaActive.observe(s, fn)
+	} else {
+		err = fn(s)
+	}
 	// Idle time counts from the end of the command.
 	s.prof.Touch()
 	s.flushNotes()
@@ -202,6 +207,9 @@ func matchTab(ts []*proto.TargetTargetInfo, prefix string) (*proto.TargetTargetI
 // page resolves the tab to act on: --tab, else this session's current tab,
 // else a tab nobody owns (the shared default session) or a fresh one.
 func (s *session) page() (*rod.Page, error) {
+	if s.qaPage != nil {
+		return s.qaPage, nil
+	}
 	ts, err := s.tabs()
 	if err != nil {
 		return nil, err

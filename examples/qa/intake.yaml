@@ -1,0 +1,25 @@
+# Record this in the product repository before a bounded exploration.
+target: http://127.0.0.1:8080
+build: local-candidate
+environment: schema1-seedA-owner-viewer
+roles: [owner, viewer]
+allowed:
+  - Read fixture records
+  - Save disposable local projects
+  - Simulate a settlement on loopback
+forbidden:
+  - Send messages or submit real payments
+  - Change shared records
+risk: Incorrect discounts or an extra invoice
+data_source: Seed A, synthetic records only
+budget_minutes: 20
+max_cases: 20
+stop_when:
+  - Build, schema, asset, role or fixture check fails
+  - Origin changes or a submission outcome is uncertain
+  - Time or case budget expires
+review:
+  requirement: Verify the new amount before submitting
+  independent_expected: 100 at 10 percent gives a discount of 10.00
+  cleanup_receipt: Fixture ID, outcome and final read from the test environment
+  evidence: Masked browser steps and read-only adapter results

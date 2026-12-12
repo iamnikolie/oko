@@ -1,0 +1,13 @@
+<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Control orders</title>
+<main><label>Reference <input id="ref"></label>
+<table id="orders"><thead><tr><th>Key</th><th>Total</th></tr></thead><tbody>
+<tr><td>O-1</td><td>123.40</td></tr><tr><td>O-2</td><td>0.005</td></tr></tbody></table>
+<button id="delayed" onclick="setTimeout(()=>{console.error('delayed fault');document.querySelector('output').textContent='Finished'},1400)">Delayed</button>
+<button id="send" onclick="fetch('/result').then(r=>r.text()).then(()=>fetch('/result').then(r=>r.text())).then(()=>document.querySelector('output').textContent='Finished')">Test responses</button>
+<button id="clean" onclick="document.querySelector('output').textContent='Finished'">Clean</button>
+<button id="noise" onclick="console.error('first action')">Noise</button>
+<button id="slow" onclick="setTimeout(()=>document.querySelector('output').textContent='Finished',1400)">Slow</button>
+<button id="pending" onclick="fetch('/pending')">Pending</button>
+<button id="invalid" onclick="fetch('/invalid').then(r=>r.text()).then(text=>document.querySelector('output').textContent=text)">Invalid</button>
+<button id="twice" onclick="fetch('/ok').then(r=>r.text()).then(()=>fetch('/ok').then(r=>r.text())).then(()=>document.querySelector('output').textContent='Finished')">Twice</button>
+<output></output></main>

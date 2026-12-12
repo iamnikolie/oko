@@ -1,0 +1,4 @@
+interface:
+  display_name: "QA Engineer"
+  short_description: "Test web products with Oko and document each step"
+  default_prompt: "Use $qa-engineer to test this web application and report reproducible failures."

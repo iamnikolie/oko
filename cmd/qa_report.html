@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>{{.Run.Name}} · Oko QA</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f7;color:#172734;font:15px/1.5 system-ui,sans-serif}main,header>div{max-width:1120px;margin:auto;padding:28px 30px}
+header{background:#102833;color:#f8fafc;border-bottom:4px solid #68d8bc}nav,.bar,summary,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+nav{letter-spacing:.13em;font-weight:700;font-size:12px;color:#99ead5}nav time{margin-left:auto;color:#c3d1db;letter-spacing:0;font-weight:400}
+h1{font-size:clamp(24px,4vw,36px);line-height:1.2;margin:26px 0 10px;overflow-wrap:anywhere}header p{color:#c3d1db;margin:0}
+.bar{margin:0 0 18px}.bar span{padding:10px 0}button,input{font:inherit;padding:8px 14px;border:1px solid #c0cfd5;border-radius:7px;background:white;color:#243946}
+button{cursor:pointer}button[aria-pressed=true]{background:#164f50;color:white;border-color:#164f50}input{margin-left:auto;max-width:100%}
+details{border:1px solid #d5dfe3;margin-bottom:14px;border-radius:10px;background:white;overflow:hidden}
+summary{padding:18px 20px;cursor:pointer}summary:before{content:'›';font-size:21px;color:#567}details[open]>summary:before{transform:rotate(90deg)}
+summary b{font-size:17px;flex:1;min-width:140px}small,.muted{color:#536875;font-size:13px}
+code,.mono{font:13px/1.6 ui-monospace,monospace;overflow-wrap:anywhere}
+.tag{font:700 11px/1.5 system-ui;letter-spacing:.06em;border-radius:5px;padding:4px 8px;display:inline-block;background:#fff2d6;color:#81510a}
+.PASS{background:#daf5ec;color:#106249}.FAIL{background:#ffe5e1;color:#a52a23}
+article{border-top:1px solid #e4e9ec;padding:16px 22px;overflow-wrap:anywhere}article[data-status=FAIL]{background:#fffbfa;border-left:3px solid #c44a42}
+.line b{flex:1;min-width:100px}.line small{margin-left:auto}article p{margin:6px 0}.cmd{display:block;color:#154f5a;margin:8px 0}
+details details{margin:10px 0 0}details details summary{background:#f6f9fa;padding:6px 12px;font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:12px;padding:12px}
+img,svg.shot{width:100%;border:1px solid #cedce2;border-radius:5px;display:block;margin-top:5px}a{color:#15605f}
+.trace{padding:0 14px 14px;white-space:pre-wrap;overflow-wrap:anywhere}footer{margin-top:30px;color:#536875;font-size:13px}
+.findings{display:grid;gap:6px;margin-bottom:16px}.findings a{background:#fff;border-left:3px solid #c44a42;padding:10px 12px;border-radius:4px;text-decoration:none;overflow-wrap:anywhere}.findings a:hover{text-decoration:underline}.findings small{display:block}.findings b{margin-right:6px}article:target{outline:2px solid #c44a42;outline-offset:-2px}summary,.bar{overflow-wrap:anywhere} @media(max-width:540px){main,header>div{padding:14px}article,summary{padding:12px}summary b{min-width:100px}input{width:100%}} @media print{.bar,footer{display:none}details{break-inside:avoid}}</style></head>
+<body>
+{{if .Portable}}<svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
+{{range .Images}}<image id="{{.ID}}" width="{{.Width}}" height="{{.Height}}" href="{{.Source}}"/>{{end}}
+</defs></svg>{{end}}
+<header><div><nav>OKO / QA &nbsp; <span class="tag {{.Run.Status}}">{{.Run.Status}}</span><time>{{.Run.Started.Format "02 Jan 2006 · 15:04 UTC"}} · {{.Duration}}</time></nav>
+<h1>{{.Run.Name}}</h1><p class="mono">{{.Run.Base}} &nbsp; / &nbsp; {{.Run.ID}} {{if .Run.Build}} · {{.Run.Build}}{{end}}</p></div></header>
+<main><p class="mono">Environment {{.Run.Environment}} · Oko {{.Run.Runner}} {{if .Run.Parent}} · Compared with {{.Run.Parent}}{{end}}</p>
+
+{{range .Warnings}}<p class="tag FAIL">{{.}}</p>{{end}}
+{{if .Fail}}<div class="findings">{{range .Run.Cases}}{{$case := .}}{{if eq .Status "FAIL"}}{{range index $.Events .ID}}{{if eq .Status "FAIL"}}<a href="#step-{{.Number}}"><b>{{$case.ID}}</b>{{$case.Title}}<small>Step {{.Number}} · {{.Step.Role}} · {{.Phase}} · {{.Expected}} · {{.Actual}}</small></a>{{end}}{{end}}{{end}}{{end}}</div>{{end}}
+{{if or .Pending .Blocked}}<p>Resolve blocked prerequisites. Check saved state before repeating any interrupted input.</p>{{end}}
+<div class="bar"><button data-filter="" aria-pressed="true">All {{len .Run.Cases}}</button><button data-filter="FAIL">Failed {{.Fail}}</button><button data-filter="PASS">Passed {{.Pass}}</button><button data-filter="BLOCKED">Blocked {{.Blocked}}</button><button data-filter="INCOMPLETE">Incomplete {{.Pending}}</button><input type="search" aria-label="Search cases" placeholder="Find case or step"></div>
+{{range .Run.Cases}}
+<details class="case" data-status="{{.Status}}" {{if eq .Status "FAIL"}}open{{end}}>
+<summary><code>{{.ID}}</code><b>{{.Title}}</b><small>{{if .Feature}}{{.Feature}} · {{end}}{{.Checks}} checks</small><span class="tag {{.Status}}">{{.Status}}</span></summary>
+{{if or .Change .Reason}}<article>{{if .Prior}}{{if .First}}First {{.First}} · {{end}}Previously {{.Prior}} · {{.Change}} {{end}}{{.Phase}} {{.Reason}} {{range .BlockedBy}}<code>{{.}}</code> {{end}}</article>{{end}}
+{{if and (not $.Portable) (eq .Status "FAIL")}}<article><a href="bugs/{{.ID}}.md">Open bug draft</a></article>{{end}}
+{{range index $.Events .ID}}
+<article id="step-{{.Number}}" data-status="{{.Status}}">
+<div class="line"><code>#{{.Number}}</code><b>{{.Step.Name}}</b><small>{{.Step.Role}} · {{.Phase}} · {{.MS}} ms</small><span class="tag {{.Status}}">{{.Status}}</span></div>
+<code class="cmd">{{describe .Step}}</code>
+{{if .Expected}}<p>Expected &nbsp; {{.Expected}}</p>{{end}}<p>Observed &nbsp; {{.Actual}} {{if .Dispatch}} · Input {{.Dispatch}}{{end}}</p>
+{{if .WindowStart}}<p>Observed from step {{.WindowStart}}</p>{{end}}{{if .Note}}<p>{{.Note}}</p>{{end}}{{if .Suggestion}}<p>Review selector <code>{{.Suggestion}}</code></p>{{end}}
+<details {{if eq .Status "FAIL"}}open{{end}}><summary>Evidence · {{len .Changes}} DOM changes · {{len .Requests}} requests · {{len .Errors}} errors</summary>
+<div class="grid">{{if .Before}}{{if not $.Portable}}<a href="{{.Before}}">{{end}}Before{{if $.Portable}}{{with index $.Media .Before}}<svg role="img" aria-label="Before" class="shot" viewBox="0 0 {{.Width}} {{.Height}}"><use href="#{{.ID}}"/></svg>{{end}}{{else}}<img loading="lazy" src="{{.Before}}" alt="Before step {{.Number}}">{{end}}{{if not $.Portable}}</a>{{end}}{{end}}
+{{if .After}}{{if not $.Portable}}<a href="{{.After}}">{{end}}After{{if $.Portable}}{{with index $.Media .After}}<svg role="img" aria-label="After" class="shot" viewBox="0 0 {{.Width}} {{.Height}}"><use href="#{{.ID}}"/></svg>{{end}}{{else}}<img loading="lazy" src="{{.After}}" alt="After step {{.Number}}">{{end}}{{if not $.Portable}}</a>{{end}}{{end}}
+{{if .Diff}}{{if not $.Portable}}<a href="{{.Diff}}">{{end}}Visual difference{{if $.Portable}}{{with index $.Media .Diff}}<svg role="img" aria-label="Changed pixels" class="shot" viewBox="0 0 {{.Width}} {{.Height}}"><use href="#{{.ID}}"/></svg>{{end}}{{else}}<img loading="lazy" src="{{.Diff}}" alt="Changed pixels">{{end}}{{if not $.Portable}}</a>{{end}}{{end}}
+{{if .Clip}}{{if not $.Portable}}<a href="{{.Clip}}">{{end}}Replay clip{{if $.Portable}}{{with index $.Media .Clip}}<svg role="img" aria-label="Step recording" class="shot" viewBox="0 0 {{.Width}} {{.Height}}"><use href="#{{.ID}}"/></svg>{{end}}{{else}}<img loading="lazy" src="{{.Clip}}" alt="Step recording">{{end}}{{if not $.Portable}}</a>{{end}}{{end}}</div>
+<div class="trace mono">{{.URL}}
+{{range .Requests}}{{.Method}} {{.URL}} · {{.Status}} {{.State}} · {{.MS}} ms
+{{end}}{{range .Errors}}Console · {{.}}
+{{end}}{{range .Changes}}{{.}}  {{end}}</div></details></article>
+{{end}}</details>
+{{else}}<p>No cases recorded.</p>{{end}}
+{{if .Portable}}<footer>Offline copy. Inspect images and visible account data before sharing.</footer>{{else}}<footer>Run artifacts &nbsp; <a href="report.md">Markdown</a> · <a href="junit.xml">JUnit</a> · <a href="run.json">JSON</a></footer>{{end}}
+</main><script>
+const search=document.querySelector("input"), buttons=document.querySelectorAll("button");
+let status="";
+function apply(){for(const el of document.querySelectorAll(".case")){
+ el.hidden=!!((status&&el.dataset.status!==status)||!el.textContent.toLowerCase().includes(search.value.toLowerCase()));
+}}
+for(const b of buttons)b.onclick=()=>{status=b.dataset.filter;for(const btn of buttons)btn.setAttribute("aria-pressed",String(btn===b));apply()};
+search.oninput=apply;
+for(const a of document.querySelectorAll(".findings a"))a.onclick=()=>{
+ search.value="";buttons[0].click();
+ const el=document.getElementById(a.hash.slice(1));
+ if(el){el.closest(".case").open=true;el.querySelector("details").open=true;}
+};
+</script></body></html>

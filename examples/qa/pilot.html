@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orders · local QA pilot</title>
+<style>body{font:16px system-ui;color:#172734;max-width:740px;margin:2em auto;padding:0 12px}
+form,section{display:flex;flex-wrap:wrap;gap:12px;padding:12px 0}input,button{padding:9px;max-width:140px}
+label{display:grid;gap:4px}table{width:100%;text-align:left}td,th{padding:8px}th{background:#e5efeb}
+button{color:white;background:#154f5a;border:0;border-radius:4px}output{color:#154f5a;font-weight:600}</style>
+<main><h1>Order review</h1><p id="version">Schema 1 · seed A · <span id="role"></span></p>
+<form onsubmit="return false">
+<label>Amount<input id="amount" value="60"></label><label>Discount %<input id="rate" value="10"></label>
+<label>Day<input id="day" value="2026-12-14"></label><label>Hours<input id="hours" value="8"></label>
+<label>Project<input id="project" value="Oak"></label><label>Budget<input id="budget" value="200"></label>
+</form>
+<p>Discount <output id="discount"></output> · Date <output id="date"></output> · Shift <output id="shift"></output></p>
+<table id="grid"><thead><tr><th>Key</th><th>Total</th></tr></thead><tbody>
+<tr><td>O-1</td><td>123.40</td></tr><tr><td>O-2</td><td>0.005</td></tr></tbody></table>
+<section><button id="sort">Sort</button><button id="filter">Only O-2</button><button id="empty">No results</button>
+<button id="next">Next page</button><button id="save">Record project</button>
+<button id="request">Request</button><button id="order">Order</button><button id="receipt">Receipt</button>
+<button id="invoice">Invoice</button><button id="settle">Simulate settlement</button></section>
+<p>State <output id="state"></output> · Ledger <output id="ledger"></output></p>
+<output id="notice"></output></main>
+<script>
+const $=id=>document.getElementById(id), model=__STATE__, faults=__FAULTS__;
+$('role').textContent=location.pathname.slice(1);
+if ($('role').textContent==='viewer') for(const b of document.querySelectorAll('button')) b.disabled=true;
+function calculate(){
+ const day=$('day').value,d=new Date(day+'T00:00:00Z');
+ const valid=Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===day;
+ $('date').textContent=valid?day:'Invalid';
+ $('shift').textContent=valid?([0,6].includes(d.getUTCDay())?'Weekend':'Regular'):'Unavailable';
+ const amount=faults&&$('amount').value==='100'?60:Number($('amount').value);
+ const cents=amount*Number($('rate').value),floor=Math.floor(cents);
+ const rounded=Math.abs(cents-floor-0.5)<1e-8?floor+floor%2:Math.round(cents);
+ $('discount').textContent=(rounded/100).toFixed(2);
+}
+function display(){
+ for(const key of ['project','hours','budget']) $(key).value=model[key];
+ for(const key of ['state','ledger']) $(key).textContent=model[key];
+ calculate();
+}
+document.querySelector('form').oninput=calculate;
+const body=document.querySelector('tbody');
+$('sort').onclick=()=>body.prepend(body.lastElementChild);
+$('filter').onclick=()=>body.firstElementChild.remove();
+$('empty').onclick=()=>body.replaceChildren();
+$('next').onclick=()=>body.innerHTML='<tr><td>O-3</td><td>7.50</td></tr>';
+for(const op of ['save','request','order','receipt','invoice','settle']) $(op).onclick=async()=>{
+ const data={op,version:model.version,hours:$('hours').value,project:$('project').value,budget:$('budget').value};
+ const response=await fetch('/record',{method:'POST',body:JSON.stringify(data)});
+ const result=await response.json();
+ if(response.ok){Object.assign(model,result.record);display()}
+ $('notice').textContent=result.notice;
+};
+display();
+</script></html>

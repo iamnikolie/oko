@@ -54,3 +54,7 @@ clean:
 
 e2e:
 	go test ./e2e/ -count=1
+
+.PHONY: qa-agent
+qa-agent:
+	sh examples/qa/install.sh

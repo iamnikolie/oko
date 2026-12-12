@@ -1,0 +1,21 @@
+id: ORDER-1
+title: Require a customer and prepare a named order
+feature: orders
+priority: critical
+tags: [smoke, functional]
+requirements: [ORD-1, ORD-2]
+params:
+  customer: Mira
+setup:
+  - {name: Open order review, action: open, target: /actions.html}
+steps:
+  - {name: Submit an empty form, action: click, target: '#review'}
+  - {name: Check required customer, action: assert, args: [count, '#customer:required:invalid', '1']}
+  - {name: Check empty result, action: assert, args: [count, 'output:empty', '1']}
+  - {name: Enter the customer, action: fill, target: '#customer', value: '{{customer}}'}
+  - {name: Confirm entered value, action: assert, args: [value, '#customer', '{{customer}}']}
+  - {name: Prepare the order, action: click, target: '#review', label: Prepare order}
+  - {name: Verify the customer in the result, action: assert, args: [text, 'Ready for {{customer}}']}
+cleanup:
+  - {name: Reset the local form, action: reload}
+

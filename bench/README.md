@@ -37,3 +37,42 @@ waits. On forms, the time spent waiting for input and page updates still
 applies to each step. Snapshot diffs reduced output volume while taking
 slightly longer than full snapshots. Both scan the live page. Network,
 rendering and machine load can dominate these local timings.
+
+## QA journal
+
+Run `python3 bench/qa.py` after `make build`. Use `--sizes 50 200` or
+`--modes off screens clips` for a subset. The fixture opens a loopback
+page once and executes one visible-element assertion per case. Durations
+include Chrome startup, teardown, checkpoints and report generation. Step
+percentiles exclude the initial navigation. Bytes include the run journal,
+attempt log, events, HTML, Markdown, JUnit and local evidence.
+
+Local macOS sample on 12 December 2026 with other verification jobs running.
+One observation per combination. Treat these numbers as a capacity sample.
+
+| Cases | Capture | Seconds | Median step ms | p95 ms | Bytes |
+|---:|---|---:|---:|---:|---:|
+| 50 | Off | 4.81 | 65 | 70 | 118890 |
+| 50 | Screens | 8.00 | 123 | 145 | 1910539 |
+| 50 | Clips | 7.93 | 123.5 | 136 | 2434182 |
+| 200 | Off | 16.98 | 67 | 74 | 455281 |
+| 200 | Screens | 28.47 | 123 | 148 | 7562207 |
+| 200 | Clips | 28.75 | 123 | 144 | 9620654 |
+| 1000 | Off | 84.03 | 69 | 86 | 2306399 |
+| 1000 | Screens | 139.94 | 123 | 145 | 38067388 |
+| 1000 | Clips | 182.75 | 151 | 254 | 48441523 |
+
+The previous local binary took 5.25 s and 18.20 s without capture for 50
+and 200 cases, with smaller journals (90534 and 343812 bytes). Both formats
+were measured against the same page. This sample does not isolate a causal
+speedup. The resource high water mark for completed child processes reached
+328880 KiB. This is cumulative across samples and includes browser work.
+Use a fresh invocation for per-mode measurements. Strict observation has a
+separate cost, including at least 100 ms settling per window check.
+
+Automated runs checkpoint the frozen plan before dispatch and a complete
+journal on finish. A synced attempt log, completed event log and one atomic
+pending event support recovery in between. `TestQAInterrupt` kills the CLI
+after a real loopback POST. The three-case journal recovered in 13 ms on one
+macOS run and 5 ms in a Linux container, with exactly one POST. Re-run
+`go test -v ./e2e -run '^TestQAInterrupt$' -count=1` to measure locally.

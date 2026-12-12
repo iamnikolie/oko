@@ -43,6 +43,20 @@ jobs:
 
       # Runner images ship Google Chrome; the suite drives it headless.
       - name: e2e
+        shell: bash
         env:
           OKO_REQUIRE_CHROME: "1"
-        run: go test ./... -count=1
+        run: |
+          set -eo pipefail
+          go test -json -count=1 ./... | tee "$RUNNER_TEMP/qa.jsonl"
+          python3 e2e/require_qa.py TestQAPrerequisites=1 TestQAObservation=1 TestQAProduct=1 TestQAInterrupt=1 < "$RUNNER_TEMP/qa.jsonl"
+          go test -json ./e2e -run '^TestQAObservation$' -count=20 -timeout=20m | tee "$RUNNER_TEMP/controls.jsonl"
+          python3 e2e/require_qa.py TestQAObservation=20 < "$RUNNER_TEMP/controls.jsonl"
+
+      - name: Browser pilot and distribution
+        run: |
+          make build
+          python3 examples/qa/demo.py
+          python3 examples/qa/pilot.py
+          python3 examples/qa/worker_smoke.py
+          sh examples/qa/archive_smoke.sh

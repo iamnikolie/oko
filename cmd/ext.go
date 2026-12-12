@@ -416,5 +416,5 @@ func init() {
 	extPairCmd.Flags().BoolVar(&extNoWait, "no-wait", false, "print the code and return instead of waiting for the extension")
 	extCmd.AddCommand(extPairCmd, extStatusCmd, extReleaseCmd, extUnpairCmd, extStopCmd, extPathCmd)
 	rootCmd.AddCommand(extCmd, bridgeCmd)
-	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error { return checkExtSupport(cmd) }
+	rootCmd.PersistentPreRunE = qaPreRun
 }

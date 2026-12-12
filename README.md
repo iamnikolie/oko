@@ -79,6 +79,55 @@ in the current session and document. Intermediate actions leave it intact.
 A missing baseline returns the full slice with `baseline: true`. Otherwise
 `changes` lists additions, updates and removals.
 
+## Agent-driven product QA
+
+`oko qa` records exploratory sessions, runs reviewed YAML cases, compares
+runs and generates interactive HTML, Markdown and JUnit reports. Use
+`make qa-agent` to install the Codex agent and skills in `~/.codex`. The CLI
+and CI runner work independently of the agent.
+
+```sh
+make build
+python3 examples/qa/demo.py --video
+```
+
+The demo uses loopback, disposable profiles and the local order form. It
+runs a [smoke case](examples/qa/order.yaml), changes the app to return a
+wrong result and reruns the failing case after repair. It prints paths
+to all three reports. Open `report.html` beside its evidence directory.
+
+For a real test environment see the [QA workflow and YAML schema](cmd/skill.md#product-qa),
+[product map](examples/qa/product-map.yaml), [GitLab CI job](examples/qa/gitlab-ci.yml)
+and [agent instructions](agents/qa-engineer/SKILL.md). Failure exports
+produce local drafts for GitLab and Fibery. Review attachments and destination
+before publication. Keep browser evidence private and use synthetic data.
+
+### Strict regression and release evidence
+
+```sh
+export OKO_QA_BUILD=candidate-A OKO_QA_ENVIRONMENT=schema1-seedA
+oko qa plan --suite regression
+oko qa run --strict --suite regression
+# Use the exact run ID returned above.
+oko qa decision "$RUN"
+oko qa triage "$RUN"
+oko qa report "$RUN" --portable
+```
+
+Reviewed cases support prerequisite graphs, input examples, captured values,
+two-profile checks, exact table cells, decimal rounding, controlled network
+and viewport changes. Strict replay watches each role through cleanup. A
+failed prerequisite blocks its dependents. Partial observations, unverified
+requirements and missing evidence keep a candidate open for review. A
+failed-only retry can pin its source with `--from-run ID`. The portable HTML
+contains masked evidence and should be inspected before sharing.
+
+Run `python3 examples/qa/pilot.py --screens` to exercise 20 synthetic cases
+three times and verify two seeded failures on a fourth pass. The
+[example guide](examples/qa/README.md) covers independent results, bounded
+workers, Playwright and release archives.
+[QA measurements](bench/README.md#qa-journal) cover up to 1,000 cases.
+
 ## Batch and replay
 
 Use dedicated Chrome for sequences. The following commands assume the

@@ -1,0 +1,7 @@
+features:
+  - id: orders
+    title: Order review
+    requirements: [ORD-1, ORD-2, ORD-3]
+    paths: [e2e/testdata/actions.html, examples/qa/]
+    roles: [default]
+
