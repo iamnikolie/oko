@@ -16,6 +16,7 @@ var CheckJS string
 const ResolveRefJS = `function (ref) {
   const m = window.__okoRefs;
   const el = m && m.get(ref);
+  if (el && !el.isConnected) m.delete(ref);
   return el && el.isConnected ? el : null;
 }`
 
@@ -25,7 +26,8 @@ const FindTextJS = `function (needle) {
   const want = needle.replace(/\s+/g, ' ').trim().toLowerCase();
   const sel = 'a,button,input,select,textarea,summary,label,[role],[tabindex],[onclick],h1,h2,h3,h4,h5,h6,li,td,th,p,span,div';
   let best = null, bestScore = -1;
-  for (const el of document.querySelectorAll(sel)) {
+  const modal = [...document.querySelectorAll('dialog:modal,[aria-modal=true]')].filter(el=>el.getClientRects().length && getComputedStyle(el).visibility!=='hidden').pop();
+  for (const el of (modal || document).querySelectorAll(sel)) {
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) continue;
     let t = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -101,4 +103,11 @@ const LiveWatchJS = `function () {
   });
   obs.observe(document, { subtree: true, childList: true, characterData: true });
   window.__okoLiveObs = obs;
+}`
+
+// EndLiveWatchJS releases the observer and any transient messages.
+const EndLiveWatchJS = `() => {
+ window.__okoLiveObs?.disconnect();
+ delete window.__okoLiveObs;
+ delete window.__okoLive;
 }`

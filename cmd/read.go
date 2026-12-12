@@ -26,18 +26,20 @@ type snapItem struct {
 }
 
 type snapResult struct {
-	Title   string     `json:"title"`
-	URL     string     `json:"url"`
-	ScrollY int        `json:"scrollY"`
-	ScrollH int        `json:"scrollH"`
-	VW      int        `json:"vw"`
-	VH      int        `json:"vh"`
-	Seq     int        `json:"seq"`
-	Modal   bool       `json:"modal,omitempty"`
-	Items   []snapItem `json:"items"`
-	Scope   string     `json:"scope"`
-	Signals *signals   `json:"signals,omitempty"`
-	Prev    *struct {
+	Skipped    int        `json:"skipped,omitempty"`
+	Incomplete bool       `json:"incomplete,omitempty"`
+	Title      string     `json:"title"`
+	URL        string     `json:"url"`
+	ScrollY    int        `json:"scrollY"`
+	ScrollH    int        `json:"scrollH"`
+	VW         int        `json:"vw"`
+	VH         int        `json:"vh"`
+	Seq        int        `json:"seq"`
+	Modal      bool       `json:"modal,omitempty"`
+	Items      []snapItem `json:"items"`
+	Scope      string     `json:"scope"`
+	Signals    *signals   `json:"signals,omitempty"`
+	Prev       *struct {
 		Scope string     `json:"scope"`
 		Items []snapItem `json:"items"`
 	} `json:"prev,omitempty"`
@@ -122,10 +124,12 @@ func diffLines(prev, cur []snapItem) []string {
 }
 
 type snapOpts struct {
-	text     bool
-	viewport bool
-	within   string
-	max      int
+	key, prefix string
+	clip        *[4]float64
+	text        bool
+	viewport    bool
+	within      string
+	max, offset int
 }
 
 var (
@@ -133,77 +137,123 @@ var (
 	snapViewport bool
 	snapWithin   string
 	snapMax      int
+	snapOffset   int
+	snapDiff     bool
 )
 
-// takeSnapshot runs the snapshot script and decodes it.
+// Allocate refs in the same critical section used by the element picker.
 func takeSnapshot(p *rod.Page, o snapOpts, diff bool) (*snapResult, error) {
-	prof, _ := chrome.Load(profileName)
-	base := 0
-	if prof != nil {
-		base = prof.State.Seq[string(p.TargetID)]
-	}
-	args := map[string]interface{}{"text": o.text, "viewport": o.viewport, "seqBase": base, "diff": diff}
-	raw, err := evalJSON(p, chrome.SnapshotJS, args)
+	prof, err := chrome.Load(profileName)
 	if err != nil {
 		return nil, err
 	}
-	var r snapResult
-	if err := json.Unmarshal(raw, &r); err != nil {
-		return nil, err
+	key := o.key
+	if key == "" {
+		key = string(p.TargetID)
 	}
-	if prof != nil && r.Seq != base {
-		if prof.State.Seq == nil {
-			prof.State.Seq = map[string]int{}
+	var el *rod.Element
+	if o.within != "" {
+		el, err = element(p, o.within)
+		if err != nil {
+			return nil, err
 		}
-		prof.State.Seq[string(p.TargetID)] = r.Seq
-		_ = prof.Save()
+		if m := refRe.FindStringSubmatch(o.within); m != nil && m[2] != "" {
+			o.prefix = "f" + m[2]
+			key += "#" + o.prefix
+		}
+	}
+	var r snapResult
+	err = prof.WithRefSequence(p.GetContext(), key, func(base int) (int, error) {
+		args := map[string]any{"offset": o.offset, "text": o.text, "viewport": o.viewport, "seqBase": base, "diff": diff, "clip": o.clip, "prefix": o.prefix}
+		var raw []byte
+		var err error
+		if el != nil {
+			res, e := el.Eval(chrome.SnapshotJS, args)
+			if e != nil {
+				return base, e
+			}
+			raw, err = json.Marshal(res.Value)
+		} else {
+			raw, err = evalJSON(p, chrome.SnapshotJS, args)
+		}
+		if err != nil {
+			return base, err
+		}
+		if err = json.Unmarshal(raw, &r); err != nil {
+			return base, err
+		}
+		return r.Seq, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return &r, nil
 }
 
+type snapshotReport struct {
+	Baseline   bool            `json:"baseline,omitempty"`
+	NextOffset int             `json:"next_offset,omitempty"`
+	Tab        string          `json:"tab"`
+	Page       *snapResult     `json:"page"`
+	Frames     []frameSnapshot `json:"frames,omitempty"`
+	Truncated  int             `json:"truncated"`
+	Incomplete bool            `json:"incomplete,omitempty"`
+}
+
+func collectSnapshot(p *rod.Page, o snapOpts) (*snapshotReport, error) {
+	r, err := takeSnapshot(p, o, false)
+	if err != nil {
+		return nil, err
+	}
+	out := &snapshotReport{Tab: shortID(p.TargetID), Page: r}
+	if o.within == "" && !r.Incomplete {
+		fo := o
+		fo.offset -= r.Skipped
+		out.Frames, err = frameSnapshots(p, fo, r.Modal)
+		if err != nil {
+			return nil, err
+		}
+	}
+	remaining := o.max
+	count := 0
+	limit := func(page *snapResult) {
+		if page == nil {
+			return
+		}
+		out.Incomplete = out.Incomplete || page.Incomplete
+		n := len(page.Items)
+		if o.max > 0 {
+			n = min(n, remaining)
+		}
+		count += n
+		out.Truncated += len(page.Items) - n
+		page.Items = page.Items[:n]
+		remaining -= n
+	}
+	limit(r)
+	for _, fr := range out.Frames {
+		limit(fr.Page)
+	}
+	if out.Truncated > 0 || out.Incomplete {
+		out.NextOffset = o.offset + count
+	}
+	return out, nil
+}
+
 func snapshot(p *rod.Page, o snapOpts) error {
-	prof, _ := chrome.Load(profileName)
-	base := 0
-	if prof != nil {
-		base = prof.State.Seq[string(p.TargetID)]
-	}
-	args := map[string]interface{}{"text": o.text, "viewport": o.viewport, "seqBase": base}
-	var raw []byte
-	if o.within != "" {
-		el, err := element(p, o.within)
-		if err != nil {
-			return err
-		}
-		res, err := el.Eval(chrome.SnapshotJS, args)
-		if err != nil {
-			return err
-		}
-		raw, _ = json.Marshal(res.Value)
-	} else {
-		var err error
-		if raw, err = evalJSON(p, chrome.SnapshotJS, args); err != nil {
-			return err
-		}
-	}
-	var r snapResult
-	if err := json.Unmarshal(raw, &r); err != nil {
+	out, err := collectSnapshot(p, o)
+	if err != nil {
 		return err
 	}
-	if prof != nil && r.Seq != base {
-		if prof.State.Seq == nil {
-			prof.State.Seq = map[string]int{}
-		}
-		prof.State.Seq[string(p.TargetID)] = r.Seq
-		_ = prof.Save()
-	}
-	more := 0
-	if o.max > 0 && len(r.Items) > o.max {
-		more = len(r.Items) - o.max
-		r.Items = r.Items[:o.max]
-	}
 	if jsonOutput {
-		return printJSON(map[string]interface{}{"tab": shortID(p.TargetID), "page": r, "truncated": more})
+		return printJSON(out)
 	}
+	renderSnapshot(out)
+	return nil
+}
+
+func renderSnapshot(out *snapshotReport) {
+	r, more := out.Page, out.Truncated
 	fmt.Fprintf(stdout, "page: %s\nurl: %s\nview: %dx%d, scroll %d/%d\n", r.Title, r.URL, r.VW, r.VH, r.ScrollY, r.ScrollH)
 	if r.Modal {
 		fmt.Fprintln(stdout, "modal open: showing only the dialog (Escape or its close button to leave)")
@@ -215,30 +265,37 @@ func snapshot(p *rod.Page, o snapOpts) error {
 	for _, it := range r.Items {
 		fmt.Fprintln(stdout, renderItem(it))
 	}
-	if len(r.Items) == 0 {
+	if len(r.Items) == 0 && len(out.Frames) == 0 {
 		fmt.Fprintln(stdout, "(no interactive elements; try --text, or 'oko text')")
 	}
-	if o.within == "" {
-		fs, frs := frameSnapshots(p, o)
-		for i, fr := range frs {
-			fmt.Fprintf(stdout, "-- frame f%d %q (%s) --\n", i+1, fs[i].Title, fs[i].Origin)
-			if fr == nil && fs[i].Why != "" {
-				fmt.Fprintf(stdout, "  (not driven: %s)\n", fs[i].Why)
-				continue
-			}
-			if fr == nil {
-				fmt.Fprintln(stdout, "  (could not read this frame)")
-				continue
-			}
-			for _, it := range fr.Items {
-				fmt.Fprintln(stdout, renderItem(it))
-			}
+	for _, fr := range out.Frames {
+		if fr.Page != nil && len(fr.Page.Items) == 0 && !fr.Page.Incomplete {
+			continue
+		}
+		fmt.Fprintf(stdout, "-- frame %s %q (%s) --\n", fr.ID, fr.Title, fr.Origin)
+		if fr.Page == nil {
+			fmt.Fprintf(stdout, "  (%s)\n", fr.Why)
+			continue
+		}
+		for _, it := range fr.Page.Items {
+			fmt.Fprintln(stdout, renderItem(it))
 		}
 	}
-	if more > 0 {
+	renderSnapshotTail(out, more)
+}
+
+func renderSnapshotTail(out *snapshotReport, more int) {
+	if out.Incomplete {
+		fmt.Fprintln(stdout, "… incomplete scan (5000 item limit per document; narrow with --in or --viewport)")
+	}
+	if more > 0 && out.Incomplete {
+		fmt.Fprintf(stdout, "… at least %d more items\n", more)
+	} else if more > 0 {
 		fmt.Fprintf(stdout, "… %d more (narrow with --in <ref|selector>, --viewport, or raise --max)\n", more)
 	}
-	return nil
+	if out.NextOffset > 0 {
+		fmt.Fprintf(stdout, "… continue with --offset %d\n", out.NextOffset)
+	}
 }
 
 func renderItem(it snapItem) string {
@@ -302,12 +359,15 @@ var snapCmd = &cobra.Command{
 		"while the element lives. --text adds the readable text between them.",
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if snapMax < 0 || snapOffset < 0 {
+			return fmt.Errorf("--max and --offset must be non-negative")
+		}
 		return run(func(s *session) error {
 			p, err := s.page()
 			if err != nil {
 				return err
 			}
-			return snapshot(p, snapOpts{text: snapText, viewport: snapViewport, within: snapWithin, max: snapMax})
+			return explicitSnapshot(p, snapOpts{text: snapText, viewport: snapViewport, within: snapWithin, max: snapMax, offset: snapOffset}, snapDiff)
 		})
 	},
 }
@@ -339,6 +399,9 @@ var textCmd = &cobra.Command{
 			t := res.Value.Str()
 			if textMax > 0 && len([]rune(t)) > textMax {
 				t = string([]rune(t)[:textMax]) + fmt.Sprintf("\n… truncated at %d chars (--max 0 for all)", textMax)
+			}
+			if jsonOutput {
+				return printJSON(map[string]string{"text": t})
 			}
 			fmt.Fprintln(stdout, t)
 			return nil
@@ -372,6 +435,9 @@ var htmlCmd = &cobra.Command{
 			}
 			if htmlMax > 0 && len(h) > htmlMax {
 				h = h[:htmlMax] + fmt.Sprintf("\n… truncated at %d bytes (--max 0 for all)", htmlMax)
+			}
+			if jsonOutput {
+				return printJSON(map[string]string{"html": h})
 			}
 			fmt.Fprintln(stdout, h)
 			return nil
@@ -474,6 +540,9 @@ var shotCmd = &cobra.Command{
 				fmt.Fprint(stdout, formatShotDiff(res))
 				return nil
 			}
+			if jsonOutput {
+				return printJSON(map[string]string{"shot": abs})
+			}
 			fmt.Fprintln(stdout, abs)
 			return nil
 		})
@@ -567,10 +636,12 @@ func asFunc(js string) string {
 }
 
 func init() {
+	snapCmd.Flags().BoolVar(&snapDiff, "diff", false, "show changes since the previous snap with the same scope")
+	snapCmd.Flags().IntVar(&snapOffset, "offset", 0, "skip this many items across documents")
 	snapCmd.Flags().BoolVar(&snapText, "text", false, "include readable text between elements")
 	snapCmd.Flags().BoolVar(&snapViewport, "viewport", false, "only what is currently on screen")
 	snapCmd.Flags().StringVar(&snapWithin, "in", "", "only inside this element (ref or selector)")
-	snapCmd.Flags().IntVar(&snapMax, "max", 400, "item limit (0 = no limit)")
+	snapCmd.Flags().IntVar(&snapMax, "max", 400, "item limit across documents (0 = all scanned items, up to 5000 per document)")
 	textCmd.Flags().IntVar(&textMax, "max", 8000, "character limit (0 = no limit)")
 	htmlCmd.Flags().IntVar(&htmlMax, "max", 20000, "byte limit (0 = no limit)")
 	shotCmd.Flags().StringVarP(&shotOut, "out", "o", "", "output file (default ~/.oko/shots/<time>.png)")

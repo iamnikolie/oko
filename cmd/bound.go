@@ -99,6 +99,9 @@ func boundText(p *rod.Page, el *rod.Element, text string) error {
 // KeyActions; on a bound tab through Oko.key, while el (or, when nil, the
 // page and no frame) holds keyboard focus.
 func (s *session) pressKeys(p *rod.Page, el *rod.Element, mods, keys []input.Key) error {
+	if err := checkFocus(el); err != nil {
+		return err
+	}
 	if !s.bound(p) {
 		ka := p.KeyActions()
 		if len(mods) > 0 {
@@ -153,6 +156,9 @@ func (s *session) pressKeys(p *rod.Page, el *rod.Element, mods, keys []input.Key
 // insertText types text at the focus: on a bound tab only while el (or, when
 // nil, the page and no frame) holds it.
 func (s *session) insertText(p *rod.Page, el *rod.Element, text string) error {
+	if err := checkFocus(el); err != nil {
+		return err
+	}
 	if s.bound(p) {
 		return boundText(p, el, text)
 	}

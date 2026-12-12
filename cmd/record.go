@@ -95,13 +95,18 @@ const cursorJS = `(() => {
 func recorderRecordPath(dir string) string { return filepath.Join(dir, "recorder.proc") }
 
 func recordDir(prof *chrome.Profile, tab proto.TargetTargetID) string {
-	return filepath.Join(prof.Dir, "recording-"+shortID(tab))
+	legacy := filepath.Join(prof.Dir, "recording-"+shortID(tab))
+	if _, e := os.Stat(legacy); e == nil && prof.State.Recorders[string(tab)] != 0 {
+		return legacy
+	}
+	return filepath.Join(prof.Dir, "recording-"+strings.ToLower(string(tab)))
 }
 
 var recordCmd = &cobra.Command{
 	Use:   "record <start|stop|status>",
-	Short: "Record the current tab to a GIF (or MP4): start, act, stop",
-	Long: "start launches a background recorder on the current tab; every oko command\n" +
+	Short: "Record actions or video in the current tab",
+	Long: "Use start --actions to capture steps and stop -o actions.json --expect TEXT to export.\n" +
+		"Video mode: start launches a background recorder on the current tab; every oko command\n" +
 		"you run meanwhile is captured, with the pointer and clicks drawn in. stop\n" +
 		"writes the file (-o name.gif or name.mp4; default ~/.oko/recordings/<time>.gif)\n" +
 		"and prints its path. Frames arrive only when the page repaints, so idle time\n" +
@@ -121,7 +126,18 @@ var recordCmd = &cobra.Command{
 				}
 				pid := s.prof.State.Recorders[string(p.TargetID)]
 				if pid == 0 || syscall.Kill(pid, 0) != nil {
+					if jsonOutput {
+						return printJSON(map[string]any{"recording": false})
+					}
 					fmt.Fprintln(stdout, "not recording")
+					return nil
+				}
+				if _, e := os.Stat(filepath.Join(recordDir(s.prof, p.TargetID), "actions-mode")); e == nil {
+					if jsonOutput {
+						checkpoint, _ := readActions(filepath.Join(recordDir(s.prof, p.TargetID), "actions.partial"))
+						return printJSON(map[string]any{"recording": true, "mode": "actions", "tab": shortID(p.TargetID), "steps": len(checkpoint.Steps)})
+					}
+					fmt.Fprintf(stdout, "recording actions on tab %s (pid %d)\n", shortID(p.TargetID), pid)
 					return nil
 				}
 				n, _ := filepath.Glob(filepath.Join(recordDir(s.prof, p.TargetID), "*.jpg"))
@@ -146,9 +162,40 @@ func recordStart(s *session) error {
 		return fmt.Errorf("already recording this tab (pid %d); 'oko record stop' first", pid)
 	}
 	dir := recordDir(s.prof, p.TargetID)
-	_ = os.RemoveAll(dir)
+	unlock, e := lockRecording(dir)
+	if e != nil {
+		return e
+	}
+	defer unlock()
+	if chrome.OwnedPID(recorderRecordPath(dir)) != 0 {
+		return errors.New("recorder already active")
+	}
+	if _, e = os.Stat(filepath.Join(dir, "actions-mode")); e == nil {
+		archived := dir + ".saved-" + nonce()
+		if err := os.Rename(dir, archived); err != nil {
+			return err
+		}
+		fmt.Fprintln(stderr, "previous action recording kept in", archived)
+	} else if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
+	}
+	if recActions {
+		if s.prof.State.Extension {
+			return errExtUnsupported("record --actions")
+		}
+		info, e := p.Info()
+		if e != nil {
+			return e
+		}
+		if _, e = actionURL(info.URL); e != nil {
+			return e
+		}
+		if e = os.WriteFile(filepath.Join(dir, "actions-mode"), nil, 0600); e != nil {
+			return e
+		}
 	}
 	if recNativeSelects {
 		_ = os.WriteFile(filepath.Join(dir, "native-selects"), nil, 0o600)
@@ -157,9 +204,13 @@ func recordStart(s *session) error {
 	if err != nil {
 		return err
 	}
-	c := exec.Command(self, "_record", "--profile", s.prof.Name, tab, dir, strconv.Itoa(recWidth))
+	c := exec.Command(self, "_record", "--profile", s.prof.Name, "--session", sessionKey(), tab, dir, strconv.Itoa(recWidth))
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	logf, _ := createPrivate(filepath.Join(dir, "recorder.log"))
+	logf, err := createPrivate(filepath.Join(dir, "recorder.log"))
+	if err != nil {
+		return err
+	}
+	defer logf.Close()
 	c.Stdout, c.Stderr = logf, logf
 	if err := c.Start(); err != nil {
 		return err
@@ -185,7 +236,17 @@ func recordStart(s *session) error {
 		s.prof.State.Recorders = map[string]int{}
 	}
 	s.prof.State.Recorders[tab] = c.Process.Pid
-	_ = s.prof.Save()
+	if err = s.prof.Save(); err != nil {
+		_ = c.Process.Signal(syscall.SIGTERM)
+		return fmt.Errorf("save recorder state: %w", err)
+	}
+	if recActions {
+		if jsonOutput {
+			return printJSON(map[string]any{"recording": true, "mode": "actions", "tab": shortID(p.TargetID)})
+		}
+		fmt.Fprintln(stdout, "recording actions, stop with 'oko record stop -o actions.json'")
+		return nil
+	}
 	fmt.Fprintf(stdout, "recording tab %s — act with oko, then 'oko record stop -o demo.gif'\n", shortID(p.TargetID))
 	return nil
 }
@@ -197,10 +258,25 @@ func recordStop(s *session) error {
 	}
 	tab := string(p.TargetID)
 	pid := s.prof.State.Recorders[tab]
-	if pid == 0 {
-		return errors.New("not recording this tab")
-	}
 	dir := recordDir(s.prof, p.TargetID)
+	unlock, e := lockRecording(dir)
+	if e != nil {
+		return e
+	}
+	defer unlock()
+	_, modeErr := os.Stat(filepath.Join(dir, "actions-mode"))
+	if modeErr == nil && recOut != "" && !strings.EqualFold(filepath.Ext(recOut), ".json") {
+		return errors.New("use -o FILE.json for actions")
+	}
+	if pid == 0 {
+		if modeErr != nil || chrome.OwnedPID(recorderRecordPath(dir)) != 0 {
+			return errors.New("not recording this tab")
+		}
+		if recOut == "" {
+			return errors.New("retry with -o FILE.json")
+		}
+		return finishActions(dir, recOut)
+	}
 	rec := recorderRecordPath(dir)
 	// Only the recorder oko started is signalled (its process record).
 	switch {
@@ -236,9 +312,16 @@ func recordStop(s *session) error {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
 		}
-		out = filepath.Join(d, time.Now().Format("20060102-150405")+".gif")
+		ext := ".gif"
+		if modeErr == nil {
+			ext = ".json"
+		}
+		out = filepath.Join(d, time.Now().Format("20060102-150405")+ext)
 	}
 	out, _ = filepath.Abs(out)
+	if modeErr == nil {
+		return finishActions(dir, out)
+	}
 	n, dur, err := encodeRecording(dir, out, recFPS)
 	if err != nil {
 		return err
@@ -280,6 +363,9 @@ var recorderCmd = &cobra.Command{
 		p, err := s.page()
 		if err != nil {
 			return err
+		}
+		if _, e := os.Stat(filepath.Join(dir, "actions-mode")); e == nil {
+			return captureActions(s, p, dir)
 		}
 		// Pointer overlay and in-page selects: on this page now and on every
 		// page it navigates to.
@@ -536,8 +622,11 @@ func encodeGoGIF(fr []frame, durs []time.Duration, out string) error {
 }
 
 func init() {
+	recordCmd.Flags().BoolVar(&recRecover, "recover", false, "stop: save an interrupted action checkpoint for review")
+	recordCmd.Flags().BoolVar(&recActions, "actions", false, "start: capture replayable actions without video or input values")
+	recordCmd.Flags().StringVar(&recExpect, "expect", "", "stop: assert this text after the final action on replay")
 	recordCmd.Flags().BoolVar(&recForget, "forget", false, "stop: stop tracking a recorder oko cannot prove is its own, without signalling it or removing its frames")
-	recordCmd.Flags().StringVarP(&recOut, "out", "o", "", "output file, .gif or .mp4 (default ~/.oko/recordings/<time>.gif)")
+	recordCmd.Flags().StringVarP(&recOut, "out", "o", "", "output file, .json for actions, .gif or .mp4 (default ~/.oko/recordings/<time>.gif)")
 	recordCmd.Flags().IntVar(&recWidth, "width", 960, "output width in pixels")
 	recordCmd.Flags().IntVar(&recFPS, "fps", 12, "output frame rate (ffmpeg)")
 	recordCmd.Flags().BoolVar(&recNativeSelects, "native-selects", false, "keep native <select> popups (not in the video) instead of in-page pickers")

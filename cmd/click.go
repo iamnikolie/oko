@@ -14,12 +14,13 @@ import (
 // path sends it, with what button, and where. Both 'oko click' and its
 // observed form (--trace / --wait-*) dispatch through it.
 type clickPlan struct {
-	el   *rod.Element
-	desc string
-	btn  proto.InputMouseButton
-	n    int
-	at   *[2]float64
-	pt   *proto.Point // the raw CDP mouse path only
+	confirm func() error
+	el      *rod.Element
+	desc    string
+	btn     proto.InputMouseButton
+	n       int
+	at      *[2]float64
+	pt      *proto.Point // the raw CDP mouse path only
 }
 
 // clickDispatch says how far a failed dispatch got.
@@ -65,21 +66,6 @@ func prepareClick(s *session, p *rod.Page, el *rod.Element, at *[2]float64, dead
 	if clickJS {
 		return c, nil
 	}
-	pt, err := interactableUntil(el, deadline)
-	if err != nil {
-		return nil, err
-	}
-	if s.human() {
-		return c, nil
-	}
-	if !s.bound(p) && at != nil {
-		x, y, w, h, err := elementBox(el)
-		if err != nil {
-			return nil, err
-		}
-		pt = &proto.Point{X: x + w*at[0], Y: y + h*at[1]}
-	}
-	c.pt = pt
 	rem, err := remaining(deadline)
 	if err != nil {
 		return nil, errors.New("element stayed disabled until the deadline")
@@ -90,6 +76,11 @@ func prepareClick(s *session, p *rod.Page, el *rod.Element, at *[2]float64, dead
 		}
 		return nil, err
 	}
+	pt, err := interactableUntil(el, deadline)
+	if err != nil {
+		return nil, err
+	}
+	c.pt = pt
 	return c, nil
 }
 
@@ -114,7 +105,7 @@ func (c *clickPlan) dispatch(s *session, p *rod.Page, deadline time.Time) (strin
 		return msg, dispatchSent, nil
 	case s.human():
 		msg := "clicked " + c.desc + atNote(c.at) + " (human)"
-		if err := s.humanClickAt(p.Timeout(rem), c.el, c.btn, c.n, c.at); err != nil {
+		if err := s.humanClickAt(p.Timeout(rem), c.el, c.btn, c.n, c.at, c.confirm); err != nil {
 			return msg, dispatchUnknown, err
 		}
 		return msg, dispatchSent, nil
@@ -126,9 +117,13 @@ func (c *clickPlan) dispatch(s *session, p *rod.Page, deadline time.Time) (strin
 		return msg, dispatchSent, nil
 	}
 	msg := "clicked " + c.desc + atNote(c.at)
-	m := c.el.Page().Timeout(rem).Mouse
-	if err := m.MoveTo(*c.pt); err != nil {
+	if err := c.moveToTarget(deadline); err != nil {
 		return msg, dispatchUnsent, err
+	}
+	if c.confirm != nil {
+		if err := c.confirm(); err != nil {
+			return msg, dispatchUnsent, err
+		}
 	}
 	// Moving the mouse sends no button: past the deadline now, nothing
 	// was clicked.
@@ -160,4 +155,101 @@ func contextGone(err error) bool {
 // errBeforeDispatch words a deadline that passed before the click was sent.
 func errBeforeDispatch(budget time.Duration, why error) error {
 	return fmt.Errorf("timed out after %s before dispatch: %v", budget, why)
+}
+
+// Recheck after hover handlers have run. Movement is repeatable until the
+// first press. Once a press may have been delivered there is no retry.
+func (c *clickPlan) moveToTarget(deadline time.Time) error {
+	for tries := 0; tries < 4; tries++ {
+		rem, err := remaining(deadline)
+		if err != nil {
+			return err
+		}
+		pt := *c.pt
+		if c.at != nil {
+			x, y, w, h, err := elementBox(c.el)
+			if err != nil {
+				return err
+			}
+			off, err := frameOffset(c.el)
+			if err != nil {
+				return err
+			}
+			pt = proto.Point{X: x - off[0] + w*c.at[0], Y: y - off[1] + h*c.at[1]}
+		}
+		if err := c.el.Page().Timeout(rem).Mouse.MoveTo(pt); err != nil {
+			return err
+		}
+		ok, err := hitTarget(c.el, pt.X, pt.Y)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+		c.pt, err = interactableUntil(c.el, deadline)
+		if err != nil {
+			return err
+		}
+	}
+	return errors.New("target moved or was covered before press")
+}
+
+func hitTarget(el *rod.Element, x, y float64) (bool, error) {
+	r, err := el.Eval(`function(x,y){
+  if (!this.isConnected || this.matches(':disabled,[aria-disabled=true]')) return false
+  let doc=this.ownerDocument
+  // Inline same-origin frames use the outer page's mouse coordinates.
+  const path=[]
+  for(let w=doc.defaultView;w!==window && w.frameElement;w=w.parent) path.unshift(w.frameElement)
+  for(const frame of path){
+    if(frame.ownerDocument.elementFromPoint(x,y)!==frame)return false
+    const box=frame.getBoundingClientRect()
+    x-=box.left+frame.clientLeft; y-=box.top+frame.clientTop
+  }
+  const hit=this.getRootNode().elementFromPoint(x,y)
+  return !!hit && this.contains(hit)
+ }`, x, y)
+	if err != nil {
+		return false, err
+	}
+	return r.Value.Bool(), nil
+}
+
+// Observe the trusted click in the target document. Keep the listener local
+// to this dispatch and remove it even when the mouse operation fails.
+func observeDelivery(el *rod.Element) (func() error, error) {
+	key := "__okoClick" + nonce()
+	start, err := el.Eval(`function(key) {
+      const controller = new AbortController();
+      const state = this[key] = {hit:false, controller};
+      this.ownerDocument.defaultView.addEventListener('click', event => {
+        if(event.isTrusted && event.composedPath().includes(this)) state.hit = true;
+      }, {capture:true, signal:controller.signal});
+      return performance.timeOrigin;
+    }`, key)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		r, err := el.Eval(`function(key) {
+          const state=this[key];
+          state?.controller.abort();
+          delete this[key];
+          return !!state?.hit;
+        }`, key)
+		if err != nil {
+			// A navigation invalidates the element handle, even on reload.
+			// Accept this only when we can identify a different document.
+			now, e := el.Page().Eval(`()=>performance.timeOrigin`)
+			if e == nil && now.Value.Num() != start.Value.Num() {
+				return nil
+			}
+			return err
+		}
+		if !r.Value.Bool() {
+			return errors.New("no click observed on the intended target")
+		}
+		return nil
+	}, nil
 }

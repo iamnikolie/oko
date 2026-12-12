@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"time"
@@ -119,13 +120,16 @@ func elementBox(el *rod.Element) (x, y, w, h float64, err error) {
 		return
 	}
 	a := res.Value.Arr()
-	off := frameOffsets[el] // zero for top-page elements
+	off, err := frameOffset(el)
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
 	return a[0].Num() + off[0], a[1].Num() + off[1], a[2].Num(), a[3].Num(), nil
 }
 
 // humanScrollTo wheels until the element sits comfortably in the viewport.
 func (s *session) humanScrollTo(p *rod.Page, el *rod.Element) error {
-	if _, inFrame := frameOffsets[el]; inFrame || s.bound(p) {
+	if _, inFrame := targetFrames[el]; inFrame || s.bound(p) {
 		// Wheel events over a frame scroll the frame; bring it into view
 		// directly instead, then re-read the frame offset via the box.
 		_, _ = el.Eval(`function () { this.scrollIntoView({block: 'center'}) }`)
@@ -193,12 +197,12 @@ func (s *session) humanWheel(p *rod.Page, dy float64) error {
 // humanClick scrolls the element into view, moves there, and clicks a random
 // point in its inner area with a human press duration.
 func (s *session) humanClick(p *rod.Page, el *rod.Element, button proto.InputMouseButton, count int) error {
-	return s.humanClickAt(p, el, button, count, nil)
+	return s.humanClickAt(p, el, button, count, nil, nil)
 }
 
 // humanClickAt is humanClick at a fixed point inside the element (fractions of
 // its box); nil picks a random point in the inner area.
-func (s *session) humanClickAt(p *rod.Page, el *rod.Element, button proto.InputMouseButton, count int, at *[2]float64) error {
+func (s *session) humanClickAt(p *rod.Page, el *rod.Element, button proto.InputMouseButton, count int, at *[2]float64, beforePress func() error) error {
 	if s.bound(p) {
 		// No raw input on a bound tab (bound.go), so no mouse path: the
 		// extension clicks the element itself.
@@ -222,6 +226,22 @@ func (s *session) humanClickAt(p *rod.Page, el *rod.Element, button proto.InputM
 	}
 	pause(60*time.Millisecond, 200*time.Millisecond)
 	for i := 1; i <= count; i++ {
+		off, err := frameOffset(el)
+		if err != nil {
+			return err
+		}
+		ok, err := hitTarget(el, tx-off[0], ty-off[1])
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("target moved or was covered before press")
+		}
+		if i == 1 && beforePress != nil {
+			if err := beforePress(); err != nil {
+				return err
+			}
+		}
 		if err := (proto.InputDispatchMouseEvent{Type: proto.InputDispatchMouseEventTypeMousePressed, X: tx, Y: ty, Button: button, ClickCount: i}).Call(p); err != nil {
 			return err
 		}

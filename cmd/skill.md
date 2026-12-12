@@ -7,8 +7,8 @@ description: Use when a task needs a real web browser — open a page, read what
 
 `oko` drives its own Chrome (separate profile in `~/.oko/profiles/<name>/chrome`,
 random localhost debugging port). The browser starts on first use, keeps
-running between commands, and keeps logins between runs. Every command is
-stateless: attach → act → print → exit (~0.15s).
+running between commands, and keeps logins between runs. A command attaches, performs its work, prints the result and exits.
+Use `batch` for several steps on one connection.
 
 ## Loop
 
@@ -40,7 +40,7 @@ Which one: **understand** a page → `read`; **act** on it → `snap` (refs);
 
 | command | what |
 |---|---|
-| `oko snap` | interactive elements + headings, one line each. `--text` adds the readable text, `--viewport` only on-screen, `--in <target>` one region, `--max N` (default 400) |
+| `oko snap` | interactive elements + headings, one line each. `--text` adds the readable text, `--viewport` only on-screen, `--in <target>` one region, `--max N` (default 400), `--offset N` to continue, `--diff` for changes |
 | `oko read [target]` | **the page's substance as markdown** — start here to understand a page. Main content only (main/article/densest block; nav, header, footer, sidebars, buttons, floating layers, related-post cards dropped), headings, lists, code, tables incl. ARIA grids (rowspan expanded), field values; cards/stat tiles compacted to one line (`Orders pending · 1 \| Paid · 0`). `--full` whole page, `--links all\|none` (default: external + title-like links, tracking queries trimmed), `--rows N` per table (50), `--images`, `--max` chars (20000). No model involved |
 | `oko text [target]` | raw readable text of page/element (`--max` chars, default 8000) |
 | `oko html [target]` | outerHTML (`--max` bytes) |
@@ -51,6 +51,23 @@ Which one: **understand** a page → `read`; **act** on it → `snap` (refs);
 When a modal dialog (aria-modal / `<dialog>` opened as modal) is open, `snap`
 shows only the dialog and says so. Refs are numbered per tab and never reused,
 so a ref from an earlier page fails loudly instead of hitting a new element.
+
+`snap --max N` limits all items across the main page and its frames. Zero
+removes the output limit. Each document returns up to 5,000 items per scan
+after skipping `--offset N`. When `incomplete` is true, `truncated` is a lower
+bound. Pass `next_offset` as the next `--offset` with the same scope. Stop
+when it is absent. Offsets refer to the live page. Restart if rows changed
+or moved between calls. Use `--in` or `--viewport` for smaller results. JSON frame entries contain
+`id`, `title`, `origin` and either `page` or `unavailable`. A frame's number
+stays with it when other frames disappear or move.
+
+`snap --diff` compares against the last explicit `snap` in this document
+with the same session, `--in`, `--text`, `--viewport`, `--max` and `--offset`.
+Actions, `--snap` and batch snapshots leave this baseline alone. Up to 12
+baselines are kept in the document. The first comparison after a reload or
+eviction returns a full snapshot with `baseline: true`. Later comparisons
+return `changes` with `+` additions, `~` updates and `-` removals. An empty
+array means no changes in this slice. Items beyond the slice can still change.
 
 Snap line format: `[ref] role "name" = "value" checked|unchecked expanded|collapsed selected disabled focused → href (in: row/card text)`.
 `(in: …)` appears when several elements share a name (e.g. many "Delete"
@@ -67,6 +84,23 @@ pointer cursor or tabindex (framework buttons).
 | `oko press <keys>...` | `Enter`, `Tab`, `Escape`, `Shift+Tab`, `Control+a`, `Meta+Enter`, `ArrowDown`… in order |
 | `oko hover <t>` / `oko scroll [down\|up\|top\|bottom\|<t>] [px]` / `oko upload <t> <file>...` |
 | `oko wait <t>` / `--text "Saved"` / `--url /dashboard` / `--gone <t>` | poll until true (bounded by `--timeout`) |
+
+A normal click rechecks the target after moving the pointer. `fill` rejects
+unsupported controls, disabled options and overlong text. It checks the
+settled field and reports `value_status` as `exact`, `normalized` or `formatted`
+in JSON. A rejected or replaced field can fail after input. Inspect the page
+before retrying. `type --into` stops if focus changes before typing or Enter.
+
+`wait` combines supplied conditions with AND. Existing text can satisfy
+`wait --text`. A missing or hidden element satisfies `--gone`. Invalid CSS
+fails immediately. An uncertain page state during navigation keeps waiting.
+
+With `--json`, `click`, `fill`, `type`, `press`, `hover`, `scroll` and `upload`
+return one object. Check the exit status, `error` and `dispatch`. `--snap`
+embeds `snapshot`, including page field values. `--no-diff` omits the change
+report. Plain `text`, `html` and `shot` return objects with the corresponding
+key. `wait` returns `status` on success or timeout. Runtime errors include
+`error`. `tabs` remains an array and `eval` returns the expression's JSON value.
 
 `upload` reads only files under the current directory or a directory in
 `$OKO_UPLOAD_ROOTS` (path list, like `$PATH`), symlinks resolved; the current
@@ -88,27 +122,33 @@ changes:
 
 - `signals`: messages from alerts/status/live regions/toasts (including ones
   that flashed and vanished during the action), invalid fields with their
-  error text, loading indicators. `snap` prints the same line in its header.
+  error text, loading indicators. Standalone snapshots report current messages only.
 - `changes`: `+` appeared, `-` gone, `~` changed (value, checked, expanded,
   disabled…), at most 25 lines. A dialog opening prints its contents; a
   navigation prints `→ url` and `new page: N elements` (then `snap`).
 - `-s/--snap` prints the full snapshot instead; `--no-diff` skips the report.
 - Also reported: a new tab it switched to (from `target=_blank`), JS dialogs.
 
-**Tracing a click and waiting for its outcome** (form submits — avoids duplicate retries):
+**Tracing a click or keyboard submission**
 
 ```sh
 oko click e12 --trace
 oko click e12 --wait-gone '#edit-dialog' --timeout 5s
 oko click e12 --trace --wait-text 'Saved' --timeout 5s
+oko type "Warsaw" --into '#city' --submit --wait-text "Results" --timeout 5s
+oko press Enter --trace --wait-url /done --json
 ```
 
-At most one click is sent; one `--timeout` covers target resolution, readiness (a disabled
-target waits only until then), dispatch and waiting. Observation is armed before input
-(excluding historical console errors and earlier transient text, catching transient post-click
-text). `--wait-text` counts rendered text only (hidden elements do not match); when the text
-is already on the page before the click (a stale "Saved" toast), only a fresh appearance
-counts. `--wait-url` also matches a tab the click opened (`target=_blank`), which then becomes
+Use these flags with `click`, `type --submit` or a single `press Enter`.
+One `--timeout` covers preparation, dispatch and waiting. Submission
+observation starts after typing, immediately before Enter. In a `type --submit`
+report, `input: inserted` with `dispatch: unsent` means the text was inserted
+and Enter was withheld. If `dispatch` is `sent` or `unknown`, inspect the
+result before retrying. Oko never automatically resubmits.
+
+`--wait-text` requires a fresh rendered match. An old toast must appear
+again. For a frame ref, the target frame and the top page are both observed.
+`--wait-url` also matches a tab the click opened (`target=_blank`), which then becomes
 current. `--trace` reports fetch/XHR and document (form POST, navigation) method, URL, status,
 error or `pending` (no headers/bodies) and new console errors/exceptions observed during the
 action. Specify at most one `--wait-*` flag. An HTTP error is reported as evidence and does
@@ -144,6 +184,68 @@ during any command and printed (`dialog confirm "Delete?" → accepted`).
 Chrome; `--dialog accept` or `$OKO_DIALOG` to accept there), `--prompt-text "…"` for prompts. A dialog that a
 page opens later, between commands, freezes the tab; oko then says so —
 `oko close <id>` or answer it in the window.
+
+## Batch
+
+Run `oko batch FILE` or pipe a JSON array to `oko batch -`. Use dedicated
+Chrome on the current tab. One `--timeout` covers all steps. The input
+limit is 1,000 steps and 8 MiB. Check the returned `passed` and `results`.
+
+```sh
+oko batch - <<'JSON'
+[
+  {"action":"fill","target":"#customer","value":"Mira"},
+  {"action":"click","target":"#review","wait_text":"Ready for Mira"},
+  {"action":"wait","target":"output","text":"Ready for Mira"},
+  {"action":"snap","max":20}
+]
+JSON
+```
+
+| Action | Fields |
+|---|---|
+| `click` | `target` |
+| `fill` | `target` and string `value`, including an empty string to clear |
+| `type` | string `value`, optional `target` and `submit` boolean |
+| `press` | `value` with one key or chord such as `Shift+Tab` |
+| `wait` | at least one of `target`, `text`, `gone` and `url`. All must match |
+| `snap` | optional `max`, `offset`, `in`, `viewport` and `include_text` |
+
+`click`, `fill`, `press` and `type` with `submit: true` can include one of
+`wait_text`, `wait_gone` or `wait_url`. Use `wait_text` for fresh feedback
+and a separate `wait` to check current state. Unknown fields, malformed
+selectors and invalid key names fail before any input. A runtime error
+stops the sequence at `failed_step` (one-based) and exits nonzero. Inspect
+`dispatch` before retrying. Earlier steps stay applied. A new tab or a
+different origin stops the sequence. A successful click alone cannot
+confirm a business outcome. Add an expectation for consequential actions.
+
+## Action recording and replay
+
+Use dedicated Chrome on a reviewed HTTP(S) page. This captures steps separately from video.
+
+    oko record start --actions
+    # Fill the form and press its button
+    oko record stop -o actions.json --expect 'Ready for'
+    oko replay actions.json --set customer=Mira
+    oko export actions.json --to skill -o SKILL.md
+    oko export actions.json --to playwright -o order.spec.js
+
+Inspect actions.json before replay. It contains paths, selectors, labels and the assertion text. Entered field values are parameters. Supply non-sensitive replacements via repeated --set name=value, or OKO_name environment variables for the generated Playwright test. Keep the skill next to actions.json. Capture excludes query strings, fragments and password fields. Avoid private pages. Only trusted recordings should drive your browser.
+
+The tab must already be on the recorded origin. Replay opens the saved URL, or --here uses the exact current starting URL. Keep the recording within one origin and the top-level document. Supported steps are click, fill, select, check and uncheck. An optional `expect` on each step checks for newly visible text, including short notifications. The `--expect` option on stop adds it to the last step. Repeated edits to the same field are coalesced. Review the saved sequence for unsupported gestures and navigation.
+
+CLI fills of native dates and single-choice selects are captured as parameters.
+The recorder saves checkpoints as it runs. If export fails, retry `record stop`
+with a valid `-o FILE.json`. After interruption, `record stop --recover -o partial.json`
+saves the last available checkpoint. Review it for missing steps.
+
+Replay returns the same step report as `batch`, plus `alternatives` for
+fallback selectors. It verifies fields after settling. The original submit
+or click can already have taken effect when an expectation times out.
+
+A unique recorded alternative selector is tried automatically. If only a matching label and tag remain, replay proposes a selector and stops. Inspect it before explicitly retrying with --heal. Earlier steps may already have run. A retry restarts the flow. The recording remains unchanged.
+
 
 ## Recording (GIF / MP4)
 

@@ -296,41 +296,37 @@ func (w *watcher) pick(tc *cdpTarget, pl pickPayload) {
 	}
 	// Ref, source and crop come from the main world, where the page's refs
 	// and framework internals live.
-	base := 0
-	if p, err := chrome.Load(w.prof.Name); err == nil {
-		base = p.State.Seq[tab]
+	var r struct {
+		Ref  string  `json:"ref"`
+		Seq  int     `json:"seq"`
+		Comp string  `json:"comp"`
+		File string  `json:"file"`
+		X    float64 `json:"x"`
+		Y    float64 `json:"y"`
+		W    float64 `json:"w"`
+		H    float64 `json:"h"`
 	}
-	expr := fmt.Sprintf("(%s)(%q, %d)", chrome.PickResolveJS, pl.ID, base)
-	res, err := proto.RuntimeEvaluate{Expression: expr, ReturnByValue: true}.Call(tc)
+	err := w.prof.WithRefSequence(tc.GetContext(), tab, func(base int) (int, error) {
+		expr := fmt.Sprintf("(%s)(%q, %d)", chrome.PickResolveJS, pl.ID, base)
+		res, err := proto.RuntimeEvaluate{Expression: expr, ReturnByValue: true}.Call(tc)
+		if err != nil {
+			return base, err
+		}
+		if res.ExceptionDetails != nil {
+			return base, errors.New(res.ExceptionDetails.Text)
+		}
+		if res.Result == nil || res.Result.Value.Nil() {
+			return base, nil
+		}
+		if err := json.Unmarshal([]byte(res.Result.Value.JSON("", "")), &r); err != nil {
+			return base, err
+		}
+		return r.Seq, nil
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "resolve %s: %v\n", pl.ID, err)
-	} else if res.ExceptionDetails != nil {
-		fmt.Fprintf(os.Stderr, "resolve %s: %s\n", pl.ID, res.ExceptionDetails.Text)
-	} else if res.Result != nil && !res.Result.Value.Nil() {
-		var r struct {
-			Ref  string  `json:"ref"`
-			Seq  int     `json:"seq"`
-			Comp string  `json:"comp"`
-			File string  `json:"file"`
-			X    float64 `json:"x"`
-			Y    float64 `json:"y"`
-			W    float64 `json:"w"`
-			H    float64 `json:"h"`
-		}
-		_ = json.Unmarshal([]byte(res.Result.Value.JSON("", "")), &r)
+	} else {
 		pk.Ref, pk.Comp, pk.File = r.Ref, r.Comp, r.File
-		if r.Seq > base {
-			// Fresh load: other oko commands write state.json too.
-			if p, err := chrome.Load(w.prof.Name); err == nil {
-				if p.State.Seq == nil {
-					p.State.Seq = map[string]int{}
-				}
-				if r.Seq > p.State.Seq[tab] {
-					p.State.Seq[tab] = r.Seq
-					_ = p.Save()
-				}
-			}
-		}
 		if r.W >= 1 && r.H >= 1 {
 			pk.Shot = w.crop(tc, pl.ID, r.X, r.Y, r.W, r.H)
 		}

@@ -27,5 +27,5 @@ func TestChangesAndSignals(t *testing.T) {
 
 	// nothing happens
 	out = oko(t, "hover", "h1")
-	must(t, out, "no visible change")
+	must(t, out, "no control changes detected")
 }

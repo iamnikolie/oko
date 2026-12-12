@@ -12,7 +12,6 @@ import (
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/input"
 	"github.com/go-rod/rod/lib/proto"
-	"github.com/iamnikolie/oko/internal/chrome"
 	"github.com/spf13/cobra"
 )
 
@@ -23,52 +22,12 @@ var (
 
 const maxDiffLines = 25
 
-// reportChanges prints signals and what changed since the baseline taken
-// before the action. Without a comparable baseline (navigation, or a dialog
-// opening/closing) it says what is on screen now instead.
-func reportChanges(p *rod.Page, navigated bool) {
-	r, err := takeSnapshot(p, snapOpts{}, true)
-	if err != nil {
-		return
-	}
-	if l := r.Signals.line(); l != "" {
-		fmt.Fprintln(stdout, "signals: "+l)
-	}
-	switch {
-	case navigated || r.Prev == nil:
-		fmt.Fprintf(stdout, "new page: %d elements ('oko snap' to see them)\n", countEls(r.Items))
-	case r.Prev.Scope != r.Scope && r.Scope != "page":
-		fmt.Fprintf(stdout, "%s opened:\n", r.Scope)
-		printLimited(itemLines(r.Items))
-	case r.Prev.Scope != r.Scope:
-		fmt.Fprintf(stdout, "%s closed; page has %d elements ('oko snap' to see them)\n", r.Prev.Scope, countEls(r.Items))
-	default:
-		lines := diffLines(r.Prev.Items, r.Items)
-		if len(lines) == 0 {
-			fmt.Fprintln(stdout, "no visible change")
-			return
-		}
-		fmt.Fprintln(stdout, "changes:")
-		printLimited(lines)
-	}
-}
-
 func itemLines(items []snapItem) []string {
 	var out []string
 	for _, it := range items {
 		out = append(out, renderItem(it))
 	}
 	return out
-}
-
-func printLimited(lines []string) {
-	for i, l := range lines {
-		if i == maxDiffLines {
-			fmt.Fprintf(stdout, "… %d more ('oko snap' for everything)\n", len(lines)-i)
-			return
-		}
-		fmt.Fprintln(stdout, l)
-	}
 }
 
 func countEls(items []snapItem) int {
@@ -97,77 +56,11 @@ func describe(el *rod.Element) string {
 	return res.Value.Str()
 }
 
-// act runs an action on the current tab and reports what changed: a new
-// tab or a navigation (dialogs are reported by the session). With --snap it then prints a
-// snapshot of the resulting page.
-func act(fn func(s *session, p *rod.Page) (string, error)) error {
-	return run(func(s *session) error {
-		s.writes = true
-		p, err := s.page()
-		if err != nil {
-			return err
-		}
-		before, _ := p.Info()
-		tabsBefore, _ := s.tabs()
-		// Recording installs in-page selects itself; --human gets them here,
-		// before the baseline, so the change report does not see the switch.
-		if s.human() && s.inPageSelects(p) {
-			_, _ = proto.RuntimeEvaluate{Expression: selectDocJS}.Call(p)
-		}
-		// Baseline for the change report, and a watcher for messages that
-		// flash and vanish before the action settles.
-		if !actSnap && !noDiff {
-			_, _ = takeSnapshot(p, snapOpts{}, false)
-			_, _ = p.Eval(chrome.LiveWatchJS)
-		}
-
-		msg, err := fn(s, p)
-		if err != nil {
-			return err
-		}
-		settle(p)
-		fmt.Fprintln(stdout, msg)
-
-		// A click on target=_blank opens a tab; follow it (not a tab another
-		// session opened meanwhile).
-		if tabsAfter, err := s.tabs(); err == nil {
-			if t := openedTab(tabsBefore, tabsAfter, p.TargetID, "", s.prof.State.Extension); t != nil {
-				s.claim(t.TargetID)
-				s.setCurrent(t.TargetID)
-				np, err := s.b.PageFromTarget(t.TargetID)
-				if err == nil {
-					_ = np.Timeout(10 * time.Second).WaitLoad()
-					settle(np)
-					info, _ := np.Info()
-					if info != nil {
-						fmt.Fprintf(stdout, "new tab %s (now current): %s\n%s\n", shortID(t.TargetID), info.Title, info.URL)
-					}
-					if actSnap {
-						fmt.Fprintln(stdout)
-						return snapshot(np, snapOpts{max: snapMax})
-					}
-				}
-				return nil
-			}
-		}
-		navigated := false
-		if after, err := p.Info(); err == nil && before != nil && after.URL != before.URL {
-			fmt.Fprintf(stdout, "→ %s\n  %s\n", after.URL, after.Title)
-			navigated = true
-		}
-		if actSnap {
-			fmt.Fprintln(stdout)
-			return snapshot(p, snapOpts{max: snapMax})
-		}
-		if !noDiff {
-			reportChanges(p, navigated)
-		}
-		return nil
-	})
+// act uses the same outcome renderer as clicks and keyboard submissions.
+func act(name string, fn func(*session, *rod.Page) (string, error)) error {
+	return runAction(actionRequest{name: name, perform: fn})
 }
 
-// interactable scrolls el into view and waits briefly until a pointer could
-// hit it, explaining what is in the way when it cannot.
 // scrollIntoView scrolls the element into view without waiting for an
 // animation frame. rod's ScrollIntoView (and Click/Hover/Focus, which call it)
 // first waits for requestAnimationFrame, which never fires in a hidden tab:
@@ -229,26 +122,7 @@ var clickCmd = &cobra.Command{
 		"retained signals/changes and trace (e.g. POST /api/save 422).",
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if clickObserved() {
-			return runObservedClick(args[0])
-		}
-		at, err := parseAt(clickAt_)
-		if err != nil {
-			return err
-		}
-		return act(func(s *session, p *rod.Page) (string, error) {
-			el, err := element(p, args[0])
-			if err != nil {
-				return "", err
-			}
-			deadline := time.Now().Add(timeout)
-			c, err := prepareClick(s, p, el, at, deadline)
-			if err != nil {
-				return "", err
-			}
-			msg, _, err := c.dispatch(s, p, deadline)
-			return msg, err
-		})
+		return runAction(actionRequest{name: "click", target: args[0]})
 	},
 }
 
@@ -257,7 +131,7 @@ var hoverCmd = &cobra.Command{
 	Short: "Move the mouse over an element",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return act(func(s *session, p *rod.Page) (string, error) {
+		return act(cmd.Name(), func(s *session, p *rod.Page) (string, error) {
 			el, err := element(p, args[0])
 			if err != nil {
 				return "", err
@@ -287,11 +161,14 @@ var hoverCmd = &cobra.Command{
 }
 
 const fieldKindJS = `function () {
+  if (!this.isConnected || this.matches(':disabled,[aria-disabled=true]')) return 'disabled';
+  if (this.readOnly || this.matches('[aria-readonly=true]')) return 'read-only';
   if (this.tagName === 'SELECT') return 'select';
   if (this.tagName === 'TEXTAREA') return 'text';
   if (this.tagName === 'INPUT') {
     const t = (this.type || 'text').toLowerCase();
     if (t === 'checkbox' || t === 'radio') return 'check';
+    if (['button','submit','reset','image','hidden'].includes(t)) return 'unsupported';
     if (t === 'file') return 'file';
     if (['date', 'time', 'month', 'week', 'datetime-local', 'color', 'range'].includes(t)) return 'native';
     return 'text';
@@ -299,7 +176,7 @@ const fieldKindJS = `function () {
   const r = this.getAttribute('role');
   if (r === 'checkbox' || r === 'switch' || r === 'radio') return 'aria-check';
   if (this.isContentEditable) return 'editable';
-  return 'text';
+  return 'unsupported';
 }`
 
 // setNativeJS sets a value the way a framework expects it: through the
@@ -307,6 +184,9 @@ const fieldKindJS = `function () {
 const setNativeJS = `function (v) {
   const proto = this.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype :
     this.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+  const probe=this.cloneNode();
+  probe.value=v;
+  if (v && !probe.value) throw Error('browser rejected the requested value');
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(this, v);
   this.dispatchEvent(new Event('input', { bubbles: true }));
   this.dispatchEvent(new Event('change', { bubbles: true }));
@@ -314,7 +194,10 @@ const setNativeJS = `function (v) {
 }`
 
 const selectAllJS = `function () {
-  this.focus();
+  let host=this;
+  while (host.isContentEditable && host.parentElement?.isContentEditable) host=host.parentElement;
+  host.focus();
+  if (host.getRootNode().activeElement !== host) return;
   if (typeof this.select === 'function') { this.select(); return; }
   const r = document.createRange();
   r.selectNodeContents(this);
@@ -333,57 +216,165 @@ func parseBool(v string) (bool, error) {
 	return false, fmt.Errorf("checkbox value must be true/false, got %q", v)
 }
 
+var errFocusChanged = errors.New("focus changed or target is no longer editable")
+
+func checkFocus(el *rod.Element) error {
+	if el == nil {
+		return nil
+	}
+	r, err := el.Eval(`function(){
+  if(!this.isConnected || this.matches(':disabled,[aria-disabled=true],[readonly],[aria-readonly=true]'))return false
+  let node=this
+  while (node.isContentEditable && node.parentElement?.isContentEditable) node=node.parentElement
+  for(;;){
+   const root=node.getRootNode()
+   if(root.activeElement!==node)return false
+   node=root.host || root.defaultView?.frameElement
+   if(!node) return true
+  }
+ }`)
+	if err != nil {
+		return err
+	}
+	if !r.Value.Bool() {
+		return errFocusChanged
+	}
+	if frame := targetFrames[el]; frame != nil {
+		active, err := frame.Eval(`function(){ return this.isConnected && this.getRootNode().activeElement===this }`)
+		if err != nil {
+			return err
+		}
+		if !active.Value.Bool() {
+			return errFocusChanged
+		}
+	}
+	return nil
+}
+
+func editableKind(el *rod.Element) (string, error) {
+	r, err := el.Eval(fieldKindJS)
+	if err != nil {
+		return "", err
+	}
+	kind := r.Value.Str()
+	switch kind {
+	case "disabled", "read-only", "unsupported":
+		return "", fmt.Errorf("cannot edit %s element", kind)
+	case "file":
+		return "", errors.New("file input: use 'oko upload <target> <file>'")
+	}
+	return kind, nil
+}
+
 func fill(s *session, p *rod.Page, el *rod.Element, value string) (string, error) {
-	res, err := el.Eval(fieldKindJS)
+	kind, err := editableKind(el)
 	if err != nil {
 		return "", err
 	}
 	d := describe(el)
-	switch kind := res.Value.Str(); kind {
+	switch kind {
 	case "select":
-		note := ""
+		index, err := el.Eval(optionIndexJS, value)
+		if err != nil {
+			return "", err
+		}
+		i := index.Value.Int()
+		if i == -2 {
+			return "", errors.New("option is disabled")
+		}
+		if i < 0 {
+			return "", fmt.Errorf("no option %q in %s", value, d)
+		}
+		chosen := func() (bool, error) {
+			r, err := el.Eval(`function(i){return this.isConnected && !!this.options[i]?.selected}`, i)
+			if err != nil {
+				return false, err
+			}
+			return r.Value.Bool(), nil
+		}
+		msg := fmt.Sprintf("selected %q in %s", value, d)
+		if ok, err := chosen(); err != nil || ok {
+			return msg, err
+		}
+		picked := false
 		if s.inPageSelects(p) {
-			msg, reason, err := s.pickOption(p, el, value, d)
-			if err != nil || msg != "" {
-				return msg, err
+			note, reason, err := s.pickOption(p, el, value, d)
+			if err != nil {
+				return "", err
+			}
+			if note != "" {
+				picked = true
+				msg = note
 			}
 			if reason != "" {
-				note = "\nnote: " + reason + "; set the value directly"
+				msg += "\nnote: " + reason + "; set the value directly"
 			}
 		}
-		if err := el.Select([]string{value}, true, rod.SelectorTypeText); err != nil {
-			// Not an option label; try it as an option value.
-			r, err2 := el.Eval(`function (v) { const o = Array.from(this.options).find(o => o.value === v); if (!o) return false; this.value = v; this.dispatchEvent(new Event('input', {bubbles: true})); this.dispatchEvent(new Event('change', {bubbles: true})); return true }`, value)
-			if err2 != nil || !r.Value.Bool() {
-				return "", fmt.Errorf("no option %q in %s", value, d)
+		if !picked {
+			_, err = el.Eval(`function(i) {
+    const o=this.options[i]
+    if(!this.isConnected || this.matches(':disabled') || !o || o.matches(':disabled'))throw Error("option unavailable")
+    o.selected=true
+    for(const name of ['input','change']) this.dispatchEvent(new Event(name,{bubbles:true}))
+   }`, i)
+			if err != nil {
+				return "", err
 			}
 		}
-		return fmt.Sprintf("selected %q in %s", value, d) + note, nil
+		if ok, err := chosen(); err != nil {
+			return "", err
+		} else if !ok {
+			return "", errors.New("option selection was rejected")
+		}
+		if !picked {
+			return msg, s.recordNativeEdit(p, el)
+		}
+		return msg, nil
 	case "check", "aria-check":
 		want, err := parseBool(value)
 		if err != nil {
 			return "", err
 		}
-		r, err := el.Eval(`function () { return this.tagName === 'INPUT' ? this.checked : this.getAttribute('aria-checked') === 'true' }`)
+		r, err := el.Eval(`function(want){
+   const checked=()=>this.tagName==='INPUT'?this.checked:this.getAttribute('aria-checked')==='true'
+   if(checked()!==want){
+    if (!want && (this.type==='radio'||this.getAttribute('role')==='radio')) return false
+    this.click()
+   }
+   return this.isConnected && checked()===want
+  }`, want)
 		if err != nil {
 			return "", err
 		}
-		if r.Value.Bool() != want {
-			if _, err := el.Eval(`function () { this.click() }`); err != nil {
+		if !r.Value.Bool() {
+			return "", errors.New("control did not accept the requested checked state")
+		}
+		return fmt.Sprintf("set %s to %v", d, want), nil
+	case "native":
+		r, err := el.Eval(setNativeJS, value)
+		if err != nil {
+			return "", err
+		}
+		if r.Value.Str() != "" || value == "" {
+			if err := s.recordNativeEdit(p, el); err != nil {
 				return "", err
 			}
 		}
-		return fmt.Sprintf("set %s to %v", d, want), nil
-	case "file":
-		return "", errors.New("file input: use 'oko upload <target> <file>'")
-	case "native":
-		if _, err := el.Eval(setNativeJS, value); err != nil {
-			return "", err
+		if r.Value.Str() != value {
+			if r.Value.Str() == "" {
+				return "", errors.New("browser rejected the requested value")
+			}
+			return fmt.Sprintf("filled %s (normalized by browser)", d), nil
 		}
 		return fmt.Sprintf("filled %s = %q", d, value), nil
 	default:
-		// Still fillable when not clickable: focus does not need a pointer.
-		_, _ = interactable(el)
+		allowed, err := el.Eval(`function(value){return this.maxLength==null || this.maxLength<0 || value.length<=this.maxLength}`, value)
+		if err != nil {
+			return "", err
+		}
+		if !allowed.Value.Bool() {
+			return "", errors.New("requested value exceeds maxlength")
+		}
 		if s.human() {
 			if err := s.humanClick(p, el, proto.InputMouseButtonLeft, 1); err != nil {
 				return "", err
@@ -393,18 +384,58 @@ func fill(s *session, p *rod.Page, el *rod.Element, value string) (string, error
 		if _, err := el.Eval(selectAllJS); err != nil {
 			return "", err
 		}
-		if value != "" && s.human() {
-			if err := s.humanType(p, el, value); err != nil {
-				return "", err
-			}
-		} else if value == "" {
-			if err := s.pressKeys(p, el, nil, []input.Key{input.Backspace}); err != nil {
-				return "", err
-			}
-		} else if err := s.insertText(p, el, value); err != nil {
+		if err := checkFocus(el); err != nil {
+			return "", err
+		}
+		if value == "" {
+			err = s.pressKeys(p, el, nil, []input.Key{input.Backspace})
+		} else if s.human() {
+			err = s.humanType(p, el, value)
+		} else {
+			err = s.insertText(p, el, value)
+		}
+		if err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("filled %s = %q", d, trunc(value, 60)), nil
+	}
+}
+
+// Read the original control again after settling. A framework may restore
+// its old value or replace the node after the input handler returns.
+func verifyFill(el *rod.Element, value string) (string, error) {
+	want, _ := parseBool(value)
+	r, err := el.Eval(`function(value,want){
+   if (!this.isConnected) return 'detached';
+   if (this.tagName==='SELECT') {
+     const i=(`+optionIndexJS+`).call(this,value);
+     return i>=0 && this.options[i].selected ? 'exact' : 'mismatch';
+   }
+   if (this.matches('input[type=checkbox],input[type=radio]'))
+     return this.checked===want ? 'exact' : 'mismatch';
+   if (this.matches('[role=checkbox],[role=radio],[role=switch]'))
+     return this.getAttribute('aria-checked')===String(want) ? 'exact' : 'mismatch';
+   const actual=this.isContentEditable ? this.innerText : this.value;
+   if (actual===value || (this.isContentEditable && !value && !actual.trim())) return 'exact';
+   if (this.matches('input[type=range],input[type=date],input[type=time],input[type=month],input[type=week],input[type=datetime-local],input[type=color]')) {
+     const probe=this.cloneNode();
+     probe.value=value;
+     if (actual && probe.value===actual) return 'normalized';
+   }
+   // Only accept punctuation added to a numeric string as formatting.
+   if (/^\d+$/.test(value) && /^[\d ()+-]+$/.test(actual) && actual.replace(/\D/g,'')===value) return 'formatted';
+   return 'mismatch';
+ }`, value, want)
+	if err != nil {
+		return "", err
+	}
+	switch status := r.Value.Str(); status {
+	case "exact", "formatted", "normalized":
+		return status, nil
+	case "detached":
+		return "", errors.New("original field was replaced after input")
+	default:
+		return "", errors.New("field did not retain the requested value after input")
 	}
 }
 
@@ -413,13 +444,7 @@ var fillCmd = &cobra.Command{
 	Short: "Replace an input's value; also selects options and sets checkboxes (true/false)",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return act(func(s *session, p *rod.Page) (string, error) {
-			el, err := element(p, args[0])
-			if err != nil {
-				return "", err
-			}
-			return fill(s, p, el, args[1])
-		})
+		return runAction(actionRequest{name: "fill", target: args[0], text: args[1]})
 	},
 }
 
@@ -433,35 +458,10 @@ var typeCmd = &cobra.Command{
 	Short: "Type text at the cursor (focused element), without clearing",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return act(func(s *session, p *rod.Page) (string, error) {
-			var el *rod.Element
-			if typeInto != "" {
-				var err error
-				el, err = element(p, typeInto)
-				if err != nil {
-					return "", err
-				}
-				scrollIntoView(el)
-				if err := (proto.DOMFocus{ObjectID: el.Object.ObjectID}).Call(el); err != nil {
-					return "", err
-				}
-			}
-			if s.human() {
-				if err := s.humanType(p, el, args[0]); err != nil {
-					return "", err
-				}
-			} else if err := s.insertText(p, el, args[0]); err != nil {
-				return "", err
-			}
-			msg := fmt.Sprintf("typed %q", trunc(args[0], 60))
-			if typeSubmit {
-				if err := s.pressKeys(p, el, nil, []input.Key{input.Enter}); err != nil {
-					return "", err
-				}
-				msg += " + Enter"
-			}
-			return msg, nil
-		})
+		if clickObserved() && !typeSubmit {
+			return errors.New("--trace and --wait-* require type --submit")
+		}
+		return runAction(actionRequest{name: "type", target: typeInto, text: args[0], submit: typeSubmit})
 	},
 }
 
@@ -504,33 +504,48 @@ func safeInfo(k input.Key) (info input.KeyInfo, err error) {
 	return k.Info(), nil
 }
 
+type combo struct{ mods, keys []input.Key }
+
+func parseCombos(args []string) ([]combo, error) {
+	var combos []combo
+	for _, a := range args {
+		parts := strings.Split(a, "+")
+		if strings.HasSuffix(a, "++") { // "Control++"
+			parts = append(strings.Split(strings.TrimSuffix(a, "++"), "+"), "+")
+		}
+		var c combo
+		for i, part := range parts {
+			k, err := parseKey(part)
+			if err != nil {
+				return nil, err
+			}
+			if i < len(parts)-1 {
+				c.mods = append(c.mods, k)
+			} else {
+				c.keys = append(c.keys, k)
+			}
+		}
+		combos = append(combos, c)
+	}
+	return combos, nil
+}
+
 var pressCmd = &cobra.Command{
 	Use:   "press <keys>...",
 	Short: "Press keys or combos in order: Enter, Tab, Escape, Control+a, Shift+Tab, Meta+Enter",
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		type combo struct{ mods, keys []input.Key }
-		var combos []combo
-		for _, a := range args {
-			parts := strings.Split(a, "+")
-			if strings.HasSuffix(a, "++") { // "Control++"
-				parts = append(strings.Split(strings.TrimSuffix(a, "++"), "+"), "+")
-			}
-			var c combo
-			for i, part := range parts {
-				k, err := parseKey(part)
-				if err != nil {
-					return err
-				}
-				if i < len(parts)-1 {
-					c.mods = append(c.mods, k)
-				} else {
-					c.keys = append(c.keys, k)
-				}
-			}
-			combos = append(combos, c)
+		if len(args) == 1 && (strings.EqualFold(args[0], "Enter") || strings.EqualFold(args[0], "Return")) {
+			return runAction(actionRequest{name: "press", submit: true})
 		}
-		return act(func(s *session, p *rod.Page) (string, error) {
+		if clickObserved() {
+			return errors.New("--trace and --wait-* require press Enter")
+		}
+		combos, err := parseCombos(args)
+		if err != nil {
+			return err
+		}
+		return act(cmd.Name(), func(s *session, p *rod.Page) (string, error) {
 			for _, c := range combos {
 				if err := s.pressKeys(p, nil, c.mods, c.keys); err != nil {
 					return "", err
@@ -558,7 +573,7 @@ var scrollCmd = &cobra.Command{
 			}
 			px = n
 		}
-		return act(func(s *session, p *rod.Page) (string, error) {
+		return act(cmd.Name(), func(s *session, p *rod.Page) (string, error) {
 			if s.human() && (where == "down" || where == "up" || where == "top" || where == "bottom") {
 				return humanScrollCmd(s, p, where, px)
 			}
@@ -612,7 +627,7 @@ var uploadCmd = &cobra.Command{
 			}
 			files = append(files, real)
 		}
-		return act(func(s *session, p *rod.Page) (string, error) {
+		return act(cmd.Name(), func(s *session, p *rod.Page) (string, error) {
 			el, err := element(p, args[0])
 			if err != nil {
 				return "", err
@@ -644,23 +659,65 @@ var waitCmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
-			deadline := time.Now().Add(timeout - 2*time.Second)
-			for {
-				ok, what := waitCheck(p, args)
+			deadline, _ := s.ctx.Deadline()
+			for _, target := range append(args, waitGone) {
+				if err := validateSelector(p, target); err != nil {
+					return err
+				}
+			}
+			last := "condition not met"
+			for time.Now().Before(deadline) {
+				ok, detail := waitCheck(p, args, waitText, waitURL, waitGone)
 				if ok {
-					fmt.Fprintln(stdout, what)
+					if jsonOutput {
+						return printJSON(map[string]string{"status": "ok"})
+					}
+					fmt.Fprintln(stdout, "ok")
 					return nil
 				}
-				if time.Now().After(deadline) {
-					return fmt.Errorf("gave up waiting: %s", what)
-				}
-				time.Sleep(200 * time.Millisecond)
+				last = detail
+				time.Sleep(min(100*time.Millisecond, time.Until(deadline)))
 			}
+			err = fmt.Errorf("timed out after %s: %s", timeout, last)
+			if jsonOutput {
+				_ = printJSON(map[string]string{"status": "timeout", "error": err.Error()})
+			}
+			return err
 		})
 	},
 }
 
-func waitCheck(p *rod.Page, args []string) (bool, string) {
+// Reject malformed CSS before any input. A document changing while a
+// selector is evaluated does not establish that the selector is invalid.
+func validateSelector(p *rod.Page, target string) error {
+	if target == "" || refRe.MatchString(target) || strings.HasPrefix(target, "text=") {
+		return nil
+	}
+	r, err := p.Eval(`t=>{try{document.querySelector(t);return true}catch{return false}}`, target)
+	if err == nil && !r.Value.Bool() {
+		return fmt.Errorf("invalid CSS selector %q", target)
+	}
+	return nil
+}
+
+func targetGone(p *rod.Page, target string) (bool, string) {
+	el, err := element(p, target)
+	if isTargetGone(err) {
+		return true, target + " gone"
+	}
+	if err == nil {
+		visible, err := el.Visible()
+		if err == nil {
+			if !visible {
+				return true, target + " hidden"
+			}
+			return false, target + " still visible"
+		}
+	}
+	return false, target + " state unclear during navigation"
+}
+
+func waitCheck(p *rod.Page, args []string, waitText, waitURL, waitGone string) (bool, string) {
 	if len(args) == 1 {
 		el, err := element(p, args[0])
 		if err != nil {
@@ -671,7 +728,7 @@ func waitCheck(p *rod.Page, args []string) (bool, string) {
 		}
 	}
 	if waitText != "" {
-		res, err := p.Eval(`(t) => document.body && document.body.innerText.toLowerCase().includes(t.toLowerCase())`, waitText)
+		res, err := p.Eval(`(t)=>document.body && document.body.innerText.toLowerCase().includes(t.toLowerCase())`, waitText)
 		if err != nil || !res.Value.Bool() {
 			return false, fmt.Sprintf("text %q not on page", waitText)
 		}
@@ -683,11 +740,7 @@ func waitCheck(p *rod.Page, args []string) (bool, string) {
 		}
 	}
 	if waitGone != "" {
-		if el, err := element(p, waitGone); err == nil {
-			if v, err := el.Visible(); err == nil && v {
-				return false, waitGone + " still visible"
-			}
-		}
+		return targetGone(p, waitGone)
 	}
 	return true, "ok"
 }
@@ -703,6 +756,8 @@ func init() {
 	clickCmd.Flags().BoolVar(&clickRight, "right", false, "right click")
 	clickCmd.Flags().StringVar(&clickAt_, "at", "", "click this point inside the element, as fractions of its box: 0.5,0.4 (canvases, images, maps)")
 	registerClickTraceFlags(clickCmd)
+	registerClickTraceFlags(typeCmd)
+	registerClickTraceFlags(pressCmd)
 	typeCmd.Flags().StringVar(&typeInto, "into", "", "focus this element first")
 	typeCmd.Flags().BoolVar(&typeSubmit, "submit", false, "press Enter after typing")
 	waitCmd.Flags().StringVar(&waitText, "text", "", "page text contains (case-insensitive)")

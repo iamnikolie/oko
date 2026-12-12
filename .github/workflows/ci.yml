@@ -43,4 +43,6 @@ jobs:
 
       # Runner images ship Google Chrome; the suite drives it headless.
       - name: e2e
+        env:
+          OKO_REQUIRE_CHROME: "1"
         run: go test ./... -count=1

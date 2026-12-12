@@ -70,8 +70,13 @@ type clickExpectationReport struct {
 }
 
 type clickOutcomeReport struct {
+	quiet       bool
+	Input       string                  `json:"input,omitempty"`
+	ValueStatus string                  `json:"value_status,omitempty"`
+	ErrorCode   string                  `json:"error_code,omitempty"`
+	Snapshot    *snapshotReport         `json:"snapshot,omitempty"`
 	Action      string                  `json:"action,omitempty"`
-	Dispatch    string                  `json:"dispatch"` // "unsent", "sent", "unknown"
+	Dispatch    string                  `json:"dispatch,omitempty"` // "unsent", "sent", "unknown"
 	Navigated   bool                    `json:"navigated,omitempty"`
 	URL         string                  `json:"url,omitempty"`
 	Title       string                  `json:"title,omitempty"`
@@ -111,6 +116,7 @@ const clickTextWatchJS = `function (needle) {
     return '';
   };
   const pre = bodyHas();
+  let previouslyVisible = pre;
   window.__okoWaitTextPre = pre;
   window.__okoWaitTextHit = false;
   const obs = new MutationObserver((ms) => {
@@ -129,9 +135,11 @@ const clickTextWatchJS = `function (needle) {
         }
       }
     }
-    if (!pre && bodyHas()) window.__okoWaitTextHit = true;
+    const visible = bodyHas();
+    if (!previouslyVisible && visible) window.__okoWaitTextHit = true;
+    previouslyVisible = visible;
   });
-  obs.observe(document, { subtree: true, childList: true, characterData: true, attributes: !pre });
+  obs.observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["hidden","style","class","open"] });
   window.__okoWaitTextObs = obs;
 }`
 
@@ -149,17 +157,18 @@ const clickTextSeenJS = `(t) => window.__okoWaitTextHit === true ||
 // clickTracer collects fetch/XHR/document requests and new console errors/exceptions on
 // one tab session starting only after arm() is called (excluding history).
 type clickTracer struct {
-	b       *rod.Browser
-	p       *rod.Page
-	sid     proto.TargetSessionID
-	cancel  context.CancelFunc
-	done    chan struct{}
-	mu      sync.Mutex
-	armed   bool
-	armTS   float64 // Chrome Date.now() ms when armed; drops any replayed history
-	order   []proto.NetworkRequestID
-	reqs    map[proto.NetworkRequestID]*tracedReq
-	console []consoleLine
+	b         *rod.Browser
+	p         *rod.Page
+	sid       proto.TargetSessionID
+	cancel    context.CancelFunc
+	done      chan struct{}
+	mu        sync.Mutex
+	armed     bool
+	armTS     float64 // Chrome Date.now() ms when armed; drops any replayed history
+	order     []proto.NetworkRequestID
+	reqs      map[proto.NetworkRequestID]*tracedReq
+	truncated bool
+	console   []consoleLine
 }
 
 type tracedReq struct {
@@ -202,7 +211,9 @@ func startClickTracer(s *session, p *rod.Page) (*clickTracer, error) {
 	// already queued by Runtime.enable / Log.enable before we arm.
 	res, err := p.Eval(`() => Date.now()`)
 	if err == nil && res != nil {
+		t.mu.Lock()
 		t.armTS = res.Value.Num()
+		t.mu.Unlock()
 	}
 	time.Sleep(30 * time.Millisecond)
 	return t, nil
@@ -263,6 +274,11 @@ func (t *clickTracer) handleEvent(method string, load func(proto.Event) bool) {
 		}
 		t.mu.Lock()
 		if _, ok := t.reqs[e.RequestID]; !ok {
+			if len(t.order) >= 4096 {
+				t.truncated = true
+				t.mu.Unlock()
+				return
+			}
 			t.order = append(t.order, e.RequestID)
 			t.reqs[e.RequestID] = &tracedReq{
 				req: clickTraceRequest{
@@ -373,7 +389,11 @@ func (t *clickTracer) handleEvent(method string, load func(proto.Event) bool) {
 
 func (t *clickTracer) addConsole(l consoleLine) {
 	t.mu.Lock()
-	t.console = append(t.console, l)
+	if len(t.console) >= 512 {
+		t.truncated = true
+	} else {
+		t.console = append(t.console, l)
+	}
 	t.mu.Unlock()
 }
 
@@ -385,179 +405,6 @@ func clickObserved() bool {
 // ran out of time can still report what it saw. The command's own steps are
 // bounded by the --timeout deadline, not by this.
 const clickGrace = 4 * time.Second
-
-// runObservedClick executes 'oko click' when --trace and/or one --wait-* flag
-// is set. It sends at most one click, shares one --timeout deadline across
-// target resolution, readiness, dispatch and waiting, and keeps a partial
-// report on timeout.
-func runObservedClick(target string) error {
-	budget := timeout
-	deadline := time.Now().Add(budget)
-
-	expSpec, err := resolveClickExpectation(clickWaitText, clickWaitGone, clickWaitURL)
-	if err != nil {
-		rep := clickOutcomeReport{Dispatch: dispatchUnsent.String(), Error: err.Error()}
-		emitClickOutcome(&rep, nil, false)
-		return err
-	}
-	at, err := parseAt(clickAt_)
-	if err != nil {
-		rep := clickOutcomeReport{Dispatch: dispatchUnsent.String(), Error: err.Error()}
-		emitClickOutcome(&rep, nil, false)
-		return err
-	}
-
-	rep := clickOutcomeReport{Dispatch: dispatchUnsent.String()}
-	if expSpec.kind != "" {
-		rep.Expectation = &clickExpectationReport{Kind: expSpec.kind, Value: expSpec.value, Status: "skipped"}
-	}
-
-	return runGrace(clickGrace, func(s *session) error {
-		// fail reports what is known so far and ends the command with err.
-		fail := func(err error) error {
-			rep.Error = err.Error()
-			rep.Dialogs = s.takeNotes()
-			emitClickOutcome(&rep, nil, false)
-			return err
-		}
-		s.writes = true
-		p, err := s.page()
-		if err != nil {
-			return fail(err)
-		}
-		before, _ := p.Info()
-		tabsBefore, _ := s.tabs()
-
-		if s.human() && s.inPageSelects(p) {
-			_, _ = proto.RuntimeEvaluate{Expression: selectDocJS}.Call(p)
-		}
-		if !actSnap && !noDiff {
-			_, _ = takeSnapshot(p, snapOpts{}, false)
-			_, _ = p.Eval(chrome.LiveWatchJS)
-		}
-
-		// Resolve and ready the target before arming anything, so a failure
-		// here is unambiguously dispatch=unsent.
-		if _, err := remaining(deadline); err != nil {
-			return fail(errBeforeDispatch(budget, err))
-		}
-		el, err := element(p, target)
-		if err != nil {
-			return fail(err)
-		}
-		plan, err := prepareClick(s, p, el, at, deadline)
-		if err != nil {
-			if !time.Now().Before(deadline) {
-				err = errBeforeDispatch(budget, err)
-			}
-			return fail(err)
-		}
-		if _, err := remaining(deadline); err != nil {
-			return fail(errBeforeDispatch(budget, err))
-		}
-
-		// Arm observers immediately before input so earlier history and
-		// earlier transient text never count.
-		var tracer *clickTracer
-		if clickTrace {
-			if tracer, err = startClickTracer(s, p); err != nil {
-				return fail(err)
-			}
-			tracer.arm()
-		}
-		if expSpec.kind == "text" {
-			_, _ = p.Eval(clickTextWatchJS, expSpec.value)
-			defer func() { _, _ = p.Timeout(time.Second).Eval(clickTextUnwatchJS) }()
-		}
-		stopTrace := func() {
-			if tracer != nil {
-				rep.Trace = tracer.stop()
-				tracer = nil
-			}
-		}
-
-		// Dispatch at most ONE click.
-		msg, how, err := plan.dispatch(s, p, deadline)
-		rep.Dispatch = how.String()
-		if how != dispatchUnsent {
-			rep.Action = msg
-		}
-		if err != nil {
-			stopTrace()
-			if how == dispatchUnsent && !time.Now().Before(deadline) {
-				err = errBeforeDispatch(budget, err)
-			}
-			if how == dispatchUnknown {
-				capturePartialChanges(p, before, &rep)
-			}
-			return fail(err)
-		}
-
-		// The optional post-click expectation, bounded by the deadline. A
-		// tab this click opened counts for --wait-url.
-		var retErr error
-		var matchedTab proto.TargetTargetID
-		if expSpec.kind != "" {
-			res := waitClickExpectation(s, p, expSpec, tabsBefore, deadline)
-			rep.Expectation.Detail = res.detail
-			matchedTab = res.tab
-			if res.ok {
-				rep.Expectation.Status = "ok"
-			} else {
-				rep.Expectation.Status = "timeout"
-				retErr = fmt.Errorf("timed out after %s waiting for %s %q: %s", budget, expSpec.kind, expSpec.value, res.detail)
-				rep.Error = retErr.Error()
-			}
-		}
-
-		// Settle only within the deadline, and not after a failed wait.
-		if retErr == nil {
-			settleUntil(p, deadline)
-		}
-
-		// Follow the tab this click opened (as act() does).
-		var snapPage *rod.Page
-		if tabsAfter, err := s.tabs(); err == nil {
-			if nt := openedTab(tabsBefore, tabsAfter, p.TargetID, matchedTab, s.prof.State.Extension); nt != nil {
-				s.claim(nt.TargetID)
-				s.setCurrent(nt.TargetID)
-				rep.NewTab = shortID(nt.TargetID)
-				rep.Title, rep.URL = nt.Title, nt.URL
-				if np, err := s.b.PageFromTarget(nt.TargetID); err == nil {
-					if rem := time.Until(deadline); rem > 0 {
-						_ = np.Timeout(rem).WaitLoad()
-						settleUntil(np, deadline)
-					}
-					if info, _ := np.Info(); info != nil {
-						rep.Title, rep.URL = info.Title, info.URL
-					}
-					if actSnap {
-						snapPage = np
-					}
-				}
-			}
-		}
-
-		if rep.NewTab == "" {
-			if after, err := p.Info(); err == nil && after != nil {
-				rep.URL, rep.Title = after.URL, after.Title
-				if before != nil && after.URL != before.URL {
-					rep.Navigated = true
-				}
-			}
-			if actSnap && retErr == nil {
-				snapPage = p
-			} else if !noDiff {
-				capturePartialChanges(p, before, &rep)
-			}
-		}
-
-		stopTrace()
-		rep.Dialogs = s.takeNotes()
-		emitClickOutcome(&rep, snapPage, actSnap)
-		return retErr
-	})
-}
 
 // openedTab picks the tab a click opened: the one an expectation matched,
 // else a new tab whose opener is the clicked tab (Chrome reports the opener
@@ -614,9 +461,18 @@ type clickExpectationResult struct {
 	tab    proto.TargetTargetID // the opened tab that matched --wait-url
 }
 
-func waitClickExpectation(s *session, p *rod.Page, spec clickExpectationSpec, tabsBefore []*proto.TargetTargetInfo, deadline time.Time) clickExpectationResult {
+func waitClickExpectation(s *session, p, child *rod.Page, spec clickExpectationSpec, tabsBefore []*proto.TargetTargetInfo, deadline time.Time) clickExpectationResult {
 	for {
-		res := checkClickExpectation(s, p, spec, tabsBefore)
+		ctx, cancel := context.WithDeadline(p.GetContext(), deadline)
+		res := checkClickExpectation(s, p.Context(ctx), spec, tabsBefore)
+		if !res.ok && child != nil && spec.kind == "text" {
+			sub := checkClickExpectation(s, child.Context(ctx), spec, tabsBefore)
+			if sub.ok {
+				sub.detail += " in target frame"
+				res = sub
+			}
+		}
+		cancel()
 		if res.ok || !time.Now().Before(deadline) {
 			return res
 		}
@@ -658,22 +514,8 @@ func checkClickExpectation(s *session, p *rod.Page, spec clickExpectationSpec, t
 		return clickExpectationResult{detail: fmt.Sprintf("url does not contain %q", spec.value)}
 
 	case "gone":
-		el, err := element(p.Timeout(1500*time.Millisecond), spec.value)
-		if err != nil {
-			if isTargetGone(err) {
-				return clickExpectationResult{ok: true, detail: spec.value + " gone"}
-			}
-			return clickExpectationResult{detail: spec.value + " state unclear during navigation"}
-		}
-		v, verr := el.Timeout(1500 * time.Millisecond).Visible()
-		if verr != nil {
-			// Detached between lookup and the visibility check.
-			return clickExpectationResult{ok: true, detail: spec.value + " gone"}
-		}
-		if !v {
-			return clickExpectationResult{ok: true, detail: spec.value + " hidden"}
-		}
-		return clickExpectationResult{detail: spec.value + " still visible"}
+		ok, detail := targetGone(p, spec.value)
+		return clickExpectationResult{ok: ok, detail: detail}
 	}
 	return clickExpectationResult{ok: true, detail: "ok"}
 }
@@ -694,6 +536,9 @@ func capturePartialChanges(p *rod.Page, before *proto.TargetTargetInfo, rep *cli
 	if err != nil {
 		return
 	}
+	if jsonOutput && (rep.Action == "type" || rep.Action == "fill") {
+		hideChangeValues(r)
+	}
 	if r.Signals != nil && (len(r.Signals.Messages) > 0 || len(r.Signals.Invalid) > 0 || r.Signals.Loading > 0) {
 		rep.Signals = r.Signals
 	}
@@ -708,10 +553,62 @@ func capturePartialChanges(p *rod.Page, before *proto.TargetTargetInfo, rep *cli
 	default:
 		lines := diffLines(r.Prev.Items, r.Items)
 		if len(lines) == 0 {
-			rep.ChangeNote = "no visible change"
+			rep.ChangeNote = "no control changes detected"
 		} else {
 			rep.Changes = lines
 		}
+	}
+}
+
+// Action JSON omits typed values from the default diff. An explicit
+// --snap still returns the page, including its current field values.
+func hideChangeValues(r *snapResult) {
+	// Keep evidence that a control changed even when we hide both values.
+	previous := map[string]string{}
+	if r.Prev != nil {
+		for _, it := range r.Prev.Items {
+			if value, ok := it.Attrs["value"].(string); ok {
+				previous[it.Ref] = value
+				it.Attrs["value"] = "<hidden>"
+			}
+		}
+	}
+	for _, it := range r.Items {
+		if value, ok := it.Attrs["value"].(string); ok {
+			it.Attrs["value"] = "<hidden>"
+			if old, ok := previous[it.Ref]; ok && old != value {
+				it.Attrs["value"] = "<changed>"
+			}
+		}
+	}
+}
+
+func captureFrameChanges(child *rod.Page, o snapOpts, rep *clickOutcomeReport) {
+	r, err := takeSnapshot(child.Timeout(time.Second), o, true)
+	if err != nil {
+		return
+	}
+	if sg := r.Signals; sg != nil && sg.line() != "" {
+		if rep.Signals == nil {
+			rep.Signals = sg
+		} else {
+			rep.Signals.Messages = append(rep.Signals.Messages, sg.Messages...)
+			rep.Signals.Invalid = append(rep.Signals.Invalid, sg.Invalid...)
+			rep.Signals.Loading += sg.Loading
+		}
+	}
+	if r.Prev == nil {
+		return
+	}
+	if jsonOutput && (rep.Action == "fill" || rep.Action == "type") {
+		hideChangeValues(r)
+	}
+	lines := diffLines(r.Prev.Items, r.Items)
+	if len(lines) > 0 {
+		if rep.ChangeNote == "no control changes detected" {
+			rep.ChangeNote = ""
+		}
+		rep.Changes = append(rep.Changes, lines...)
 	}
 }
 
@@ -720,7 +617,9 @@ func formatClickOutcome(rep *clickOutcomeReport) string {
 	if rep.Action != "" {
 		fmt.Fprintln(&b, rep.Action)
 	}
-	fmt.Fprintf(&b, "dispatch: %s\n", rep.Dispatch)
+	if !rep.quiet {
+		fmt.Fprintf(&b, "dispatch: %s\n", rep.Dispatch)
+	}
 	if rep.Expectation != nil && rep.Expectation.Status != "skipped" {
 		fmt.Fprintf(&b, "wait: %s (%s)\n", rep.Expectation.Status, rep.Expectation.Detail)
 	}
@@ -802,21 +701,21 @@ func writeLimited(b *strings.Builder, lines []string) {
 	}
 }
 
-func emitClickOutcome(rep *clickOutcomeReport, snapPage *rod.Page, withSnap bool) {
+func emitClickOutcome(rep *clickOutcomeReport) {
 	if jsonOutput {
 		_ = printJSON(rep)
 		return
 	}
 	fmt.Fprint(stdout, formatClickOutcome(rep))
-	if withSnap && snapPage != nil {
+	if rep.Snapshot != nil {
 		fmt.Fprintln(stdout)
-		_ = snapshot(snapPage, snapOpts{max: snapMax})
+		renderSnapshot(rep.Snapshot)
 	}
 }
 
 func registerClickTraceFlags(c *cobra.Command) {
-	c.Flags().BoolVar(&clickTrace, "trace", false, "trace overlapping fetch/xhr/document requests and new console errors during the click (and optional wait)")
-	c.Flags().StringVar(&clickWaitText, "wait-text", "", "after clicking, wait until page text contains this substring (case-insensitive, catches transient text)")
-	c.Flags().StringVar(&clickWaitGone, "wait-gone", "", "after clicking, wait until this element (ref or selector) disappears or hides")
-	c.Flags().StringVar(&clickWaitURL, "wait-url", "", "after clicking, wait until the page URL contains this substring")
+	c.Flags().BoolVar(&clickTrace, "trace", false, "trace requests and new console errors during the click or submission")
+	c.Flags().StringVar(&clickWaitText, "wait-text", "", "after dispatch, wait until page text contains this substring (case-insensitive, catches transient text)")
+	c.Flags().StringVar(&clickWaitGone, "wait-gone", "", "after dispatch, wait until this element (ref or selector) disappears or hides")
+	c.Flags().StringVar(&clickWaitURL, "wait-url", "", "after dispatch, wait until the page URL contains this substring")
 }

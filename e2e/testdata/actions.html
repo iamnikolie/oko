@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Orders</title>
+<style>body{font:18px system-ui;margin:8vw;max-width:560px}form{display:grid;gap:20px}button,input{font:inherit;padding:12px;border:1px solid #aac2bc;border-radius:6px}button{background:#105445;color:white}output{color:#105445}</style>
+<h1>Order review</h1>
+<form onsubmit="event.preventDefault();document.querySelector('output').textContent='Ready for '+document.querySelector('#customer').value">
+<label for="customer">Customer</label><input id="customer" name="customer" required>
+<label><input type="checkbox" id="priority"> Priority review</label>
+<button id="review">Prepare order</button>
+<output></output>
+</form>
+</html>

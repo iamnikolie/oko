@@ -487,25 +487,23 @@ func element(p *rod.Page, target string) (*rod.Element, error) {
 		return nil, errors.New("empty target: give a ref (e12), text=…, or a CSS selector")
 	}
 	pn := p.Sleeper(rod.NotFoundSleeper)
-	var el *rod.Element
+	var el, owner *rod.Element
 	var err error
 	switch {
 	case refRe.MatchString(target):
 		m := refRe.FindStringSubmatch(target)
 		ref := m[1]
-		var off [2]float64
+
 		if m[2] != "" { // f3e12: element inside cross-origin frame 3
 			n, _ := strconv.Atoi(m[2])
 			fp, o, ferr := framePage(p, n)
 			if ferr != nil {
 				return nil, ferr
 			}
-			pn, off = fp.Sleeper(rod.NotFoundSleeper), o
+			owner = o
+			pn = fp.Sleeper(rod.NotFoundSleeper)
 		}
 		el, err = pn.ElementByJS(rod.Eval(chrome.ResolveRefJS, ref))
-		if err == nil && m[2] != "" {
-			frameOffsets[el] = off
-		}
 		if isNotFound(err) {
 			return nil, goneErrorf("ref %s is not on the page any more (page changed); run 'oko snap' again", ref)
 		}
@@ -524,8 +522,8 @@ func element(p *rod.Page, target string) (*rod.Element, error) {
 		return nil, err
 	}
 	out := el.Sleeper(rod.DefaultSleeper)
-	if off, ok := frameOffsets[el]; ok {
-		frameOffsets[out] = off
+	if owner != nil {
+		targetFrames[out] = owner
 	}
 	return out, nil
 }
@@ -571,6 +569,7 @@ func evalJSON(p *rod.Page, js string, args ...interface{}) ([]byte, error) {
 }
 
 func printJSON(v interface{}) error {
+	jsonWritten = true
 	// Round-trip through a generic value: types with their own MarshalJSON
 	// (rod's gson) escape <, > and & regardless of the encoder setting.
 	if b, err := json.Marshal(v); err == nil {

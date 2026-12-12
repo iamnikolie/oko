@@ -27,6 +27,10 @@ var (
 
 func TestMain(m *testing.M) {
 	if _, err := chrome.ChromePath(); err != nil {
+		if os.Getenv("CI") != "" || os.Getenv("OKO_REQUIRE_CHROME") == "1" {
+			fmt.Fprintln(os.Stderr, "Chrome required for browser tests")
+			os.Exit(1)
+		}
 		fmt.Println("skip e2e: no Chrome")
 		os.Exit(0)
 	}

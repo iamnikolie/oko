@@ -111,7 +111,11 @@ func (s *session) recordingOf(p *rod.Page) (rec, native bool) {
 	if pid == 0 || syscall.Kill(pid, 0) != nil {
 		return false, false
 	}
-	_, err := os.Stat(filepath.Join(recordDir(s.prof, p.TargetID), "native-selects"))
+	dir := recordDir(s.prof, p.TargetID)
+	if _, err := os.Stat(filepath.Join(dir, "actions-mode")); err == nil {
+		return true, true
+	}
+	_, err := os.Stat(filepath.Join(dir, "native-selects"))
 	return true, err == nil
 }
 
@@ -130,8 +134,9 @@ func (s *session) inPageSelects(p *rod.Page) bool {
 
 const optionIndexJS = `function (v) {
   const o = Array.from(this.options);
-  let i = o.findIndex((x) => x.innerText.includes(v));
+  let i = o.findIndex((x) => x.label === v);
   if (i < 0) i = o.findIndex((x) => x.value === v);
+  if (i < 0 && v) i = o.findIndex((x) => x.label.includes(v));
   if (i < 0) return -1;
   if (o[i].disabled || (o[i].parentElement.tagName === 'OPTGROUP' && o[i].parentElement.disabled)) return -2;
   return i;
@@ -198,8 +203,8 @@ func (s *session) pickOption(p *rod.Page, el *rod.Element, value, d string) (msg
 	if err != nil {
 		return "", "", err
 	}
-	if off, ok := frameOffsets[el]; ok {
-		frameOffsets[opt] = off
+	if off, ok := targetFrames[el]; ok {
+		targetFrames[opt] = off
 	}
 	want, err := opt.Eval(`function () { return this.value }`)
 	if err != nil {

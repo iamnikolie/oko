@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><title>Action outcomes</title>
+<style>button {width:160px}</style>
+<div id="row"><button id="target" disabled>One</button><button id="other">Two</button></div>
+<form><input id="first" value="old"></form>
+<form><input id="field"></form><input id="disabled" disabled>
+<input id="readonly" readonly><input id="short" maxlength="3">
+<input type="checkbox" id="box" disabled><input type="radio" checked id="radio">
+<input type="date" id="day"><input type="range" id="scale" max="10">
+<select id="pick"><option>A</option><option disabled>B</option></select>
+<div id="plain">Plain</div>
+<button id="again" onclick="notice.hidden=true;setTimeout(()=>notice.hidden=false,120)">Show</button>
+<p id="notice">Already saved</p><p id="result" role="status"></p>
+<script>
+window.hits=[]
+row.onclick=e=>hits.push(e.target.id)
+window.submits=[0,0]
+Array.from(document.forms).forEach((form,i)=>form.onsubmit=e=>{
+ e.preventDefault()
+ submits[i]++
+ result.textContent='Submission done'
+ setTimeout(()=>result.textContent='',120)
+})
+</script>

@@ -11,6 +11,8 @@ function (opts) {
     // ref from before a reload/navigation can never point at a new element.
     top.__okoSeq = opts.seqBase || 0;
   }
+  top.__okoSeq = Math.max(top.__okoSeq, opts.seqBase || 0);
+  for (const [id, node] of top.__okoRefs) if (!node.isConnected) top.__okoRefs.delete(id);
   const refOf = (el) => {
     let id = top.__okoIds.get(el);
     if (!id) {
@@ -138,7 +140,7 @@ function (opts) {
     for (const e of document.querySelectorAll('[role=alert], [role=status], [aria-live=assertive], [aria-live=polite], [class*=toast i], [class*=snackbar i], [class*=notification i]')) {
       if (vis(e)) msg(e.innerText);
     }
-    for (const t of (top.__okoLive || [])) msg(t);
+    if (opts.diff) for (const t of (top.__okoLive || [])) msg(t);
     for (const e of document.querySelectorAll('[aria-invalid=true], :user-invalid')) {
       if (!vis(e)) continue;
       let err = '';
@@ -162,9 +164,17 @@ function (opts) {
 
   const items = [];
   const LIMIT = 5000;
+  let incomplete = false, skipped = 0, last;
+  function emit(item) {
+    last = item;
+    if (skipped < opts.offset) { skipped++; return; }
+    if (items.length >= LIMIT) { incomplete = true; return; }
+    items.push(item);
+  }
+  const clip = opts.clip || [0,0,vw,vh];
 
   function visit(el, ctxPointer) {
-    if (items.length >= LIMIT) return;
+    if (incomplete) return;
     if (SKIP_TAGS.has(el.tagName)) return;
     if (el.hidden || el.getAttribute('aria-hidden') === 'true' || el.inert) return;
     const st = getComputedStyle(el);
@@ -183,19 +193,19 @@ function (opts) {
     let descend = true, ownText = true;
     if (role && shown) {
       const box = boxOf(el);
-      const inView = box && box.bottom > 0 && box.right > 0 && box.top < vh && box.left < vw;
+      const inView = box && box.bottom > clip[1] && box.right > clip[0] && box.top < Math.min(vh,clip[3]) && box.left < Math.min(vw,clip[2]);
       if (box && (!opts.viewport || inView)) {
         if (INTERACTIVE.has(role)) {
-          items.push({ kind: 'el', el, ref: refOf(el), role, name: trunc(nameOf(el, role), MAXN), attrs: attrsOf(el, role), off: !inView });
+          emit({ kind: 'el', el, ref: refOf(el), role, name: trunc(nameOf(el, role), MAXN), attrs: attrsOf(el, role), off: !inView });
           if (LEAF.has(role)) descend = false;
         } else if (role === 'heading') {
           const lvl = +(el.getAttribute('aria-level') || (el.tagName.match(/^H(\d)$/) || [])[1] || 2);
           const n = trunc(clean(el.innerText), 120);
-          if (n) items.push({ kind: 'heading', level: lvl, name: n });
+          if (n) emit({ kind: 'heading', level: lvl, name: n });
           descend = !!el.querySelector('a,button,input,select,textarea,[role],[tabindex]');
           ownText = false;
         } else if (role === 'dialog' || role === 'alertdialog' || role === 'alert' || (role === 'status' && opts.text)) {
-          items.push({ kind: 'marker', role, name: trunc(nameOf(el, role), MAXN) });
+          emit({ kind: 'marker', role, name: trunc(nameOf(el, role), MAXN) });
         }
       }
     }
@@ -206,25 +216,25 @@ function (opts) {
     if (opts.text && shown) {
       // Collect this element's own text nodes, interleaved with children.
       for (const n of (el.shadowRoot ? kids : el.childNodes)) {
+        if (incomplete) break;
         if (n.nodeType === 3 && ownText) {
           const s = clean(n.textContent);
           if (s) {
-            const last = items[items.length - 1];
             if (last && last.kind === 'text' && last.parent === el) last.name = trunc(last.name + ' ' + s, 300);
-            else items.push({ kind: 'text', parent: el, name: trunc(s, 300) });
+            else emit({ kind: 'text', parent: el, name: trunc(s, 300) });
           }
         } else if (n.nodeType === 1) {
           visit(n, pointerCtx);
         }
       }
     } else {
-      for (const k of kids) visit(k, pointerCtx);
+      for (const k of kids) { if (incomplete) break; visit(k, pointerCtx); }
     }
     if (el.tagName === 'IFRAME') {
       try {
         const d = el.contentDocument;
-        if (d && d.body) {
-          items.push({ kind: 'marker', role: 'iframe', name: trunc(el.getAttribute('title') || el.src || '', MAXN) });
+        if (d && d.body && !incomplete) {
+          emit({ kind: 'marker', role: 'iframe', name: trunc(el.getAttribute('title') || el.src || '', MAXN) });
           visit(d.body, false);
         }
       } catch (e) { /* cross-origin */ }
@@ -247,6 +257,7 @@ function (opts) {
     if (modal) root = modal;
   }
   if (root) visit(root, false);
+  top.__okoModal = modal;
 
   // Disambiguate repeated names ("Delete" x 12) with the text of the row,
   // list item or card that holds each one.
@@ -269,7 +280,7 @@ function (opts) {
   const light = items.map((it) => ({ kind: it.kind, ref: it.ref, role: it.role, name: it.name, level: it.level, attrs: it.attrs, ctx: it.ctx }));
   const prev = top.__okoPrev || null;
   const scope = modal ? 'dialog "' + trunc(nameOf(modal, 'dialog'), 60) + '"' : 'page';
-  if (!opts.viewport && (root === document.body || modal)) top.__okoPrev = { scope, items: light };
+  if (!opts.offset && !opts.viewport && (root === document.body || modal)) top.__okoPrev = { scope, items: light };
 
   const se = document.scrollingElement || document.documentElement;
   return {
@@ -278,7 +289,7 @@ function (opts) {
     signals: signals(),
     title: document.title,
     url: location.href,
-    seq: top.__okoSeq,
+    seq: top.__okoSeq, incomplete, skipped,
     modal: modal ? true : undefined,
     scrollY: Math.round(window.scrollY),
     scrollH: Math.round(se.scrollHeight),

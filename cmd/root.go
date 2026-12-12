@@ -34,6 +34,7 @@ var (
 	tabFlag      string
 	sessionFlag  string
 	jsonOutput   bool
+	jsonWritten  bool
 	timeout      time.Duration
 	dialogPolicy string
 	dialogText   string
@@ -51,7 +52,7 @@ var rootCmd = &cobra.Command{
 	Short: "Drive a dedicated Chrome from the shell — built for coding agents",
 	Long: "oko — browser CLI for agents.\n\n" +
 		"Each command attaches to a dedicated Chrome (own profile, own debugging port),\n" +
-		"does one thing and exits. The browser is started on first use and keeps its\n" +
+		"runs its steps and exits. The browser is started on first use and keeps its\n" +
 		"logins between runs. Run 'oko skill' for the full agent reference.",
 	SilenceUsage:  true,
 	SilenceErrors: true,
@@ -60,6 +61,9 @@ var rootCmd = &cobra.Command{
 func Execute() {
 	rootCmd.Version = buildVersion()
 	if err := rootCmd.Execute(); err != nil {
+		if jsonOutput && !jsonWritten {
+			_ = printJSON(map[string]string{"error": err.Error()})
+		}
 		fmt.Fprintln(stderr, "oko:", err)
 		os.Exit(1)
 	}

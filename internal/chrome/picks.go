@@ -59,6 +59,8 @@ var PickResolveJS = `function (id, seqBase) {
     window.__okoIds = new WeakMap();
     window.__okoSeq = seqBase || 0;
   }
+  window.__okoSeq = Math.max(window.__okoSeq, seqBase || 0);
+  for (const [id, node] of window.__okoRefs) if (!node.isConnected) window.__okoRefs.delete(id);
   let ref = window.__okoIds.get(el);
   if (!ref) { ref = 'e' + (++window.__okoSeq); window.__okoIds.set(el, ref); }
   window.__okoRefs.set(ref, el);

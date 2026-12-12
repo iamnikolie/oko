@@ -1,7 +1,7 @@
 # oko
 
 Browser CLI for coding agents. `oko` drives a dedicated Chrome over the
-DevTools Protocol: every command attaches, does one thing, prints a compact
+DevTools Protocol: each invocation attaches, runs its steps, prints a compact
 result and exits, so there is no extension or long-lived MCP connection to
 lose. The browser keeps running between commands and keeps its logins.
 
@@ -44,6 +44,74 @@ to have picks arrive with your next message by themselves.
 
 `oko skill` prints the full agent reference (also installed as a Claude Code /
 Codex skill).
+
+## Verified input and action results
+
+`fill` checks the original field after the page settles. Unsupported,
+read-only and disabled controls fail. A normalized value is reported.
+`type --into` checks focus before typing and before sending Enter. A mouse
+click checks the destination again after hover handlers run.
+
+```sh
+oko type "London" --into '#city' --submit --wait-text 'Results' --timeout 5s
+oko press Enter --trace --wait-url /done --json
+oko click '#save' --wait-gone '#editor' --snap --json
+```
+
+`click`, `type --submit` and a single `press Enter` share one time budget
+and accept `--trace` plus one of `--wait-text`, `--wait-gone` or `--wait-url`.
+For keyboard submissions, observation starts immediately before Enter. On
+timeout check `dispatch` before deciding what to do next. A sent or uncertain
+submission may already have taken effect. For `type --submit`, `input` tracks
+typing separately from Enter. A standalone `wait` accepts combined conditions
+and requires all of them to hold. An invalid CSS selector is an error.
+
+With `--json`, actions and waits return one object even on runtime failure.
+`--snap` nests the snapshot inside the action result. `snap` includes frame
+metadata and uses one `--max` across the top page and its frames. A scan that
+reaches the document traversal limit reports `incomplete: true`. Narrow the
+scope with `--in` or `--viewport` before concluding a control is absent.
+
+Pass `next_offset` to `snap --offset N` to continue across frames or past
+5,000 items. Offsets follow live document order. Restart if the page changed.
+`snap --diff` compares the same slice against the previous explicit `snap`
+in the current session and document. Intermediate actions leave it intact.
+A missing baseline returns the full slice with `baseline: true`. Otherwise
+`changes` lists additions, updates and removals.
+
+## Batch and replay
+
+Use dedicated Chrome for sequences. The following commands assume the
+order form in [actions.html](e2e/testdata/actions.html) is open over HTTP.
+
+```sh
+oko batch - <<'JSON'
+[
+  {"action":"fill","target":"#customer","value":"Mira"},
+  {"action":"click","target":"#review","wait_text":"Ready for Mira"},
+  {"action":"snap","max":10}
+]
+JSON
+
+oko record start --actions
+oko fill '#customer' Mira
+oko click '#review'
+oko record stop -o actions.json --expect 'Ready for'
+# Inspect the steps, labels and paths before replaying.
+oko replay actions.json --set customer=Robin
+oko export actions.json --to playwright -o order.spec.js
+```
+
+`batch FILE` also accepts `type`, `press` and `wait` steps. One connection
+and one timeout cover the sequence. `replay` uses the recorded selectors
+and replaces field values with supplied parameters. Add expectations for
+visible outcomes. Both commands return one JSON report with `passed` and
+`results`. A failed step stops execution, reports its one-based `failed_step`
+and leaves prior effects in place. Check `dispatch` before any retry.
+
+See [the CLI reference](cmd/skill.md#batch) for the complete input format,
+recovery and replay rules. [Local measurements](bench/README.md) include
+latency and output token counts.
 
 ## Your own Chrome (extension)
 

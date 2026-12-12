@@ -61,9 +61,9 @@ var readCmd = &cobra.Command{
 			md := r.Markdown
 			if len(args) == 0 {
 				// Cross-origin frames: read each one and append it.
-				if fs, err := crossFrames(p); err == nil {
-					for i, f := range fs {
-						fp, _, err := framePage(p, i+1)
+				if fs, err := crossFrames(p, false, false); err == nil {
+					for _, f := range fs {
+						fp, _, err := framePage(p, f.N)
 						if err != nil {
 							continue
 						}
@@ -78,7 +78,7 @@ var readCmd = &cobra.Command{
 							if title == "" {
 								title = f.Origin
 							}
-							md += fmt.Sprintf("\n\n## Frame f%d: %s\n\n%s", i+1, title, fm.Markdown)
+							md += fmt.Sprintf("\n\n## Frame f%d: %s\n\n%s", f.N, title, fm.Markdown)
 						}
 					}
 				}
