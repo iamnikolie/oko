@@ -422,8 +422,13 @@ func verifyFill(el *rod.Element, value string) (string, error) {
      probe.value=value;
      if (actual && probe.value===actual) return 'normalized';
    }
-   // Only accept punctuation added to a numeric string as formatting.
-   if (/^\d+$/.test(value) && /^[\d ()+-]+$/.test(actual) && actual.replace(/\D/g,'')===value) return 'formatted';
+   // Masks, grouping, currency symbols and case changes keep the same
+   // letters and digits. A trailing all-zero fraction ("1234" -> "1,234.00")
+   // is the same number. Truncation or a rewritten value stays a mismatch.
+   const bare=s=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+   if (bare(value) && bare(actual)===bare(value)) return 'formatted';
+   const num=s=>/^[^\p{L}]*$/u.test(s) && /\d/.test(s) ? s.replace(/[^\d.-]/g,'') : null;
+   if (num(value)!==null && num(actual)!==null && Number(num(actual))===Number(num(value)) && !Number.isNaN(Number(num(value)))) return 'formatted';
    return 'mismatch';
  }`, value, want)
 	if err != nil {

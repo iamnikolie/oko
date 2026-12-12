@@ -210,6 +210,19 @@ func TestReliableControlledFields(t *testing.T) {
 	if r := actionJSON(t, false, "fill", "#field", "123"); r["value_status"] != "formatted" {
 		t.Fatal(r)
 	}
+	// Masks, grouping and case changes keep the value; truncation does not.
+	for _, c := range []struct{ fmt, in string }{
+		{`v=>v.replace(/^(\d\d)(\d\d)$/,'$1/$2')`, "1225"},
+		{`v=>'$'+Number(v).toLocaleString('en-US',{minimumFractionDigits:2})`, "1234"},
+		{`v=>v.toUpperCase()`, "ab12"},
+	} {
+		oko(t, "eval", `()=>{const f=`+c.fmt+`;field.oninput=()=>field.value=f(field.value)}`)
+		if r := actionJSON(t, false, "fill", "#field", c.in); r["value_status"] != "formatted" {
+			t.Fatal(c.in, r)
+		}
+	}
+	oko(t, "eval", `()=>{field.oninput=()=>field.value=field.value.slice(0,3)}`)
+	must(t, oko(t, "!", "fill", "#field", "abcdef"), "did not retain")
 	oko(t, "eval", `()=>{field.oninput=null;field.onfocus=()=>first.focus(); first.focus()}`)
 	oko(t, "!", "type", "xyz", "--into", "#field", "--submit")
 	oko(t, "!", "type", "1234", "--into", "#short", "--submit")
@@ -287,4 +300,26 @@ func TestReliableWaitConditions(t *testing.T) {
 		t.Fatal(r)
 	}
 	must(t, oko(t, "eval", "hits.length"), "0")
+}
+
+func TestReliableSubmitInFrame(t *testing.T) {
+	oko(t, "open", base+"/reliable.html")
+	oko(t, "eval", `()=>new Promise(ok=>{
+  const f=document.createElement('iframe');
+  f.srcdoc='<form onsubmit="event.preventDefault();parent.framed=input.value"><input id=input></form>';
+  f.onload=()=>{f.contentDocument.getElementById('input').focus();ok()};
+  document.body.append(f);
+})`)
+	oko(t, "type", "abc", "--submit")
+	must(t, oko(t, "eval", "window.framed"), "abc")
+}
+
+func TestReliableBatchFillError(t *testing.T) {
+	oko(t, "open", base+"/reliable.html")
+	oko(t, "eval", `()=>{const s=document.createElement('select');s.id='pick';s.innerHTML='<option>a</option>';document.body.append(s)}`)
+	r := actionJSON(t, true, "batch", workflowFile(t, `[{"action":"fill","target":"#pick","value":"hidden-value"}]`))
+	b, _ := json.Marshal(r)
+	if strings.Contains(string(b), "hidden-value") || !strings.Contains(string(b), "no option") {
+		t.Fatal(string(b))
+	}
 }

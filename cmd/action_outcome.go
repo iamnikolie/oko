@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-rod/rod"
@@ -18,6 +19,15 @@ type actionRequest struct {
 	submit             bool
 	perform            func(*session, *rod.Page) (string, error)
 }
+
+// redactedError replaces a message but keeps the cause for errors.Is.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e redactedError) Error() string { return e.msg }
+func (e redactedError) Unwrap() error { return e.err }
 
 func (a actionRequest) typeText(s *session, p *rod.Page, el *rod.Element, rep *clickOutcomeReport) error {
 	// Compare locally without putting the typed value in diagnostics.
@@ -228,9 +238,8 @@ func executeAction(s *session, p *rod.Page, a actionRequest, opts actionOptions,
 		return fail(err)
 	}
 	if opts.diff {
-		if _, err := takeSnapshot(p, snapOpts{}, false); err != nil {
-			return fail(err)
-		}
+		// The baseline only feeds the change report; never block the action on it.
+		_, _ = takeSnapshot(p, snapOpts{}, false)
 	}
 	el := opts.element
 	var plan *clickPlan
@@ -250,11 +259,25 @@ func executeAction(s *session, p *rod.Page, a actionRequest, opts actionOptions,
 		}
 	}
 	if a.name == "type" && a.submit && el == nil {
+		// Follow focus through open shadow roots and same-origin frames.
+		// Focus inside a cross-origin frame cannot be inspected from here:
+		// type at the current cursor and press Enter there, unverified.
 		el, err = p.Sleeper(rod.NotFoundSleeper).ElementByJS(rod.Eval(`()=>{
       let e=document.activeElement;
-      while(e?.shadowRoot?.activeElement)e=e.shadowRoot.activeElement;
-      return e;
+      for(;;){
+        if(e?.shadowRoot?.activeElement){e=e.shadowRoot.activeElement;continue}
+        if(e?.matches?.('iframe,frame')){
+          let d=null;
+          try{d=e.contentDocument}catch(_){}
+          if(!d)return null;
+          e=d.activeElement;continue;
+        }
+        return e;
+      }
     }`))
+		if isNotFound(err) {
+			el, err = nil, nil
+		}
 		if err != nil {
 			return fail(err)
 		}
@@ -272,9 +295,7 @@ func executeAction(s *session, p *rod.Page, a actionRequest, opts actionOptions,
 		frameOpts.prefix = "f" + refRe.FindStringSubmatch(a.target)[2]
 		frameOpts.key = string(p.TargetID) + "#" + frameOpts.prefix
 		if opts.diff {
-			if _, err := takeSnapshot(child, frameOpts, false); err != nil {
-				return fail(err)
-			}
+			_, _ = takeSnapshot(child, frameOpts, false)
 		}
 	}
 	if _, err := remaining(deadline); err != nil {
@@ -370,8 +391,9 @@ func executeAction(s *session, p *rod.Page, a actionRequest, opts actionOptions,
 	}
 	if err != nil {
 		stopTrace()
-		if opts.sequence && a.name == "fill" && a.text != "" {
-			err = errors.New("field rejected the requested value")
+		if opts.sequence && a.name == "fill" && a.text != "" && strings.Contains(err.Error(), a.text) {
+			// Replay parameters can be private: keep the cause, drop the value.
+			err = redactedError{strings.ReplaceAll(err.Error(), a.text, "<value>"), err}
 		}
 		if how == dispatchUnsent && !time.Now().Before(deadline) {
 			err = errBeforeDispatch(budget, err)
