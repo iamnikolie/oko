@@ -96,7 +96,7 @@ runs a [smoke case](examples/qa/order.yaml), changes the app to return a
 wrong result and reruns the failing case after repair. It prints paths
 to all three reports. Open `report.html` beside its evidence directory.
 
-For a real test environment see the [QA workflow and YAML schema](cmd/skill.md#product-qa),
+For a real test environment see the [QA workflow and YAML schema](cmd/skill_qa.md),
 [product map](examples/qa/product-map.yaml), [GitLab CI job](examples/qa/gitlab-ci.yml)
 and [agent instructions](agents/qa-engineer/SKILL.md). Failure exports
 produce local drafts for GitLab and Fibery. Review attachments and destination

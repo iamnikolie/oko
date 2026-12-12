@@ -30,6 +30,7 @@ archives:
       - agents/qa-engineer/SKILL.md
       - agents/qa-engineer/agents/openai.yaml
       - cmd/skill.md
+      - cmd/skill_qa.md
       - examples/qa/*.py
       - examples/qa/*.yaml
       - examples/qa/*.html

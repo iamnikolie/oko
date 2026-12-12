@@ -5,7 +5,7 @@ description: Perform exploratory and repeatable functional QA on authorized web 
 
 # Web product QA
 
-Run `oko skill` for the installed command reference. Use `oko qa --help` and
+Run `oko skill qa` for the QA command reference and `oko skill` for browser commands. Use `oko qa --help` and
 `oko assert --help` for flags. Work from the product repository. Keep one
 unique, stable `OKO_SESSION` across commands. Leave any unrelated active run
 alone. Match the user's language in chat and local project conventions in files.
