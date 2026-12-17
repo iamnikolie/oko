@@ -96,6 +96,7 @@ function (opts) {
     const a = {};
     const t = el.tagName;
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') a.disabled = true;
+    if (t === 'INPUT' && (el.type === 'password' || /^(one-time-code|current-password|new-password|cc-number|cc-csc)$/.test((el.getAttribute('autocomplete') || '').trim()))) a.sensitive = true;
     if (role === 'checkbox' || role === 'radio' || role === 'switch' || role === 'menuitemcheckbox' || role === 'menuitemradio') {
       a.checked = (t === 'INPUT') ? el.checked : el.getAttribute('aria-checked') === 'true';
     }
