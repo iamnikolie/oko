@@ -20,9 +20,10 @@ const BRIDGE_METHODS = new Set(policy.bridge);
 const DEFAULT_PORT = 47222;
 const PROTOCOL = '1.3';
 
-// tabId -> { own: bool, pin: host }. Mirrored to storage.session so a
-// restarted worker knows which attachments are its own; cleared when Chrome
-// restarts. pin is the site a handed-over tab is bound to (see leftPin).
+// tabId -> { own: bool, pin: host, used: ms }. Mirrored to storage.session so
+// a restarted worker knows which attachments are its own; cleared when Chrome
+// restarts. pin is the site a handed-over tab is bound to (see leftPin); used
+// is when oko last drove the tab (see closeIdle).
 const controlled = new Map();
 const lastRelease = new Map(); // tabId -> reason, shown in the popup
 // tabId -> Map of child session id (out-of-process frames, workers) ->
@@ -75,7 +76,7 @@ async function load() {
         const tabId = Number(id);
         const t = targets.find((x) => x.tabId === tabId);
         // Keep only attachments that survived; never re-attach silently.
-        if (t && t.attached) controlled.set(tabId, v);
+        if (t && t.attached) controlled.set(tabId, { ...v, used: v.used || Date.now() });
       }
       await save();
       for (const tabId of controlled.keys()) paintTab(tabId);
@@ -554,7 +555,7 @@ export async function giveTab(tabId, own = false) {
   } catch (e) {
     throw attachError(e);
   }
-  controlled.set(tabId, { own, pin: own ? '' : hostOf(tab.url || tab.pendingUrl || '') });
+  controlled.set(tabId, { own, pin: own ? '' : hostOf(tab.url || tab.pendingUrl || ''), used: Date.now() });
   lastRelease.delete(tabId);
   await save();
   paintTab(tabId);
@@ -1041,10 +1042,40 @@ async function closeOwnTab(tabId) {
   await chrome.tabs.remove(tabId);
 }
 
+// IDLE_MS is how long a tab oko opened itself stays open without oko driving
+// it: the CLI forgets a session after the same time (chrome.SessionTTL), and
+// nothing would ever close the tab after that.
+const IDLE_MS = 6 * 60 * 60 * 1000;
+
+// touch marks the tab as driven now; the stored copy is refreshed at most
+// once a minute.
+function touch(tabId) {
+  const v = controlled.get(tabId);
+  if (!v) return;
+  const now = Date.now();
+  const stale = now - (v.used || 0) > 60 * 1000;
+  v.used = now;
+  if (stale) save().catch(() => {});
+}
+
+// closeIdle closes the tabs oko opened itself that it has not driven for
+// IDLE_MS. Tabs the user handed over are never closed, only kept.
+async function closeIdle(now = Date.now()) {
+  await load();
+  const idle = [...controlled].filter(([, v]) => v.own && now - (v.used || 0) > IDLE_MS).map(([tabId]) => tabId);
+  await Promise.allSettled(idle.map(async (tabId) => {
+    try { await chrome.tabs.ungroup(tabId); } catch { /* not grouped */ }
+    await letGo(tabId, 'closed after ' + IDLE_MS / 3600000 + ' h without use');
+    await chrome.tabs.remove(tabId);
+  }));
+  return idle.length;
+}
+
 async function op(m) {
   await load();
   const mine = (tabId) => {
     if (!controlled.has(tabId)) throw new Error('tab is not handed to oko (any more)');
+    touch(tabId);
   };
   switch (m.op) {
     case 'cdp': {
@@ -1209,11 +1240,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
 
 paint();
 chrome.alarms.create('oko-connect', { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'oko-connect') connect(); });
+chrome.alarms.create('oko-idle', { periodInMinutes: 10 });
+chrome.alarms.onAlarm.addListener((a) => {
+  if (a.name === 'oko-connect') connect();
+  if (a.name === 'oko-idle') closeIdle().catch(() => {});
+});
 chrome.runtime.onStartup.addListener(() => connect());
 chrome.runtime.onInstalled.addListener(() => connect());
 
 // For the e2e harness (a throwaway Chrome evaluates in this worker).
-globalThis.oko = { giveTab, releaseTab, releaseAll, setAllowNew, setPort, pair, state, connect, _op: op, _channel: channel, _dropAll: dropAll, _build: BUILD };
+globalThis.oko = { giveTab, releaseTab, releaseAll, setAllowNew, setPort, pair, state, connect, _op: op, _channel: channel, _dropAll: dropAll, _closeIdle: closeIdle, _build: BUILD };
 
 load().then(connect);

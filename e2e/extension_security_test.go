@@ -1160,3 +1160,23 @@ func TestExtensionConnectOnce(t *testing.T) {
 		t.Fatalf("a second socket was left hanging:\n%s", lg)
 	}
 }
+
+// A tab oko opened itself and has not driven for the idle limit is closed
+// (with no group left behind); a tab it drove recently and a tab the user
+// handed over stay open.
+func TestExtensionIdleClosesOwnTabs(t *testing.T) {
+	h, _, tab, _ := pairedExtension(t)
+	h.mustJS("oko.setAllowNew(true)")
+	res := h.mustJS(fmt.Sprintf(`(async () => {
+		const a = await oko._op({ op: 'createTab', url: 'about:blank', background: true });
+		const none = await oko._closeIdle(Date.now());
+		const closed = await oko._closeIdle(Date.now() + 7 * 3600 * 1000);
+		const gone = await chrome.tabs.get(a.tabId).then(() => false, () => true);
+		const handed = await chrome.tabs.get(%d).then(() => true, () => false);
+		const groups = (await chrome.tabGroups.query({ title: 'oko' })).length;
+		return none + '|' + closed + '|' + gone + '|' + handed + '|' + groups;
+	})()`, tab))
+	if res != `"0|1|true|true|0"` {
+		t.Fatalf("closed now|closed after 7h|own gone|handed open|groups = %s, want 0|1|true|true|0", res)
+	}
+}
