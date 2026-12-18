@@ -20,6 +20,9 @@ type Session struct {
 	URL string `json:"url,omitempty"`
 	// Opened lists the tabs this session owns: opened or claimed by it.
 	Opened []string `json:"opened,omitempty"`
+	// Parent is the agent session a named session (--session) ran under, so
+	// that agent's 'oko done' finishes it too.
+	Parent string `json:"parent,omitempty"`
 
 	prof *Profile
 }
@@ -184,4 +187,35 @@ func (p *Profile) ActiveSessions(d time.Duration) int {
 		}
 	}
 	return n
+}
+
+// Children lists the keys of the live sessions whose Parent is key.
+func (p *Profile) Children(key string) []string {
+	if key == "" {
+		return nil
+	}
+	p.sessionTabs() // drops the expired ones
+	ents, err := os.ReadDir(p.sessionsDir())
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(p.sessionsDir(), e.Name()))
+		if err != nil {
+			continue
+		}
+		var v struct {
+			Key    string `json:"key"`
+			Parent string `json:"parent"`
+		}
+		if json.Unmarshal(b, &v) != nil || v.Parent != key || v.Key == "" || v.Key == key {
+			continue
+		}
+		out = append(out, v.Key)
+	}
+	return out
 }

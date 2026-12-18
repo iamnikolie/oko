@@ -963,6 +963,68 @@ function denied(tabId, sessionId, method, params, v) {
   return '';
 }
 
+// The window and group oko opens its own tabs in (see openOwnTab). Kept in
+// storage.session: the worker stops when idle and forgets.
+async function ownPlace() {
+  const { okoWindow } = await chrome.storage.session.get('okoWindow');
+  if (typeof okoWindow !== 'number') return null;
+  try {
+    const w = await chrome.windows.get(okoWindow);
+    return w && w.type === 'normal' ? okoWindow : null;
+  } catch { return null; }
+}
+
+async function ownGroup(windowId) {
+  try {
+    const gs = await chrome.tabGroups.query({ windowId, title: 'oko' });
+    return gs.length ? gs[0].id : null;
+  } catch { return null; }
+}
+
+async function openOwnTab(url) {
+  let prev = null;
+  try { prev = await chrome.windows.getLastFocused(); } catch { /* none */ }
+  let windowId = await ownPlace();
+  let tab;
+  if (windowId !== null) {
+    tab = await chrome.tabs.create({ windowId, url, active: false });
+  } else {
+    const win = await chrome.windows.create({ url, focused: false, type: 'normal' });
+    windowId = win.id;
+    tab = win.tabs[0];
+    await chrome.storage.session.set({ okoWindow: windowId });
+  }
+  try {
+    const group = await ownGroup(windowId);
+    if (group !== null) {
+      await chrome.tabs.group({ tabIds: [tab.id], groupId: group });
+    } else {
+      const g = await chrome.tabs.group({ tabIds: [tab.id], createProperties: { windowId } });
+      await chrome.tabGroups.update(g, { title: 'oko', color: 'orange' });
+    }
+  } catch { /* groups are cosmetic */ }
+  // Chrome was the app in front and the user was in another window: keep
+  // them there (macOS may order the new window in front despite focused:false).
+  if (prev && prev.focused && prev.id !== windowId) {
+    try {
+      const now = await chrome.windows.getLastFocused();
+      if (now.id !== prev.id) await chrome.windows.update(prev.id, { focused: true });
+    } catch { /* window gone */ }
+  }
+  return tab;
+}
+
+// closeOwnTab takes the tab out of its group before closing it: Chrome keeps
+// a group whose last tab (or window) closed as a saved group on the bookmarks
+// bar, and oko's would pile up there. A group whose tabs were all ungrouped
+// is deleted instead.
+async function closeOwnTab(tabId) {
+  if (controlled.get(tabId)?.own) {
+    try { await chrome.tabs.ungroup(tabId); } catch { /* not grouped */ }
+  }
+  await chrome.tabs.remove(tabId);
+}
+
 async function op(m) {
   await load();
   const mine = (tabId) => {
@@ -996,17 +1058,12 @@ async function op(m) {
       const url = m.url || 'about:blank';
       const why = restricted(url);
       if (why) throw new Error(why);
-      let tab;
-      if (m.newWindow) {
-        const win = await chrome.windows.create({ url, focused: false, type: 'normal' });
-        tab = win.tabs[0];
-      } else {
-        tab = await chrome.tabs.create({ url, active: !m.background });
-      }
-      try {
-        const group = await chrome.tabs.group({ tabIds: [tab.id], createProperties: { windowId: tab.windowId } });
-        await chrome.tabGroups.update(group, { title: 'oko', color: 'orange' });
-      } catch { /* groups are cosmetic */ }
+      // Every tab oko opens goes into one background window of its own, in
+      // one "oko" group: never into the window the user works in, never a new
+      // window (and group) per tab. The window is created unfocused, and if
+      // Chrome raised it anyway (macOS does), the window the user was in gets
+      // its focus back.
+      const tab = await openOwnTab(url);
       await giveTab(tab.id, true);
       if (drops !== gen) {
         // The link closed while the tab was opening: oko holds nothing now.
@@ -1018,12 +1075,15 @@ async function op(m) {
     }
     case 'closeTab':
       mine(m.tabId);
-      await chrome.tabs.remove(m.tabId);
+      await closeOwnTab(m.tabId);
       return {};
     case 'activateTab': {
       mine(m.tabId);
-      const t = await chrome.tabs.update(m.tabId, { active: true });
-      await chrome.windows.update(t.windowId, { focused: true });
+      // Shows the tab in its window, nothing more: this is the user's own
+      // Chrome, and raising or focusing a window would pull them out of their
+      // work. oko's tabs live in a window of their own, so the visible tab
+      // there paints without being in front.
+      await chrome.tabs.update(m.tabId, { active: true });
       return {};
     }
     case 'releaseAll':

@@ -483,6 +483,9 @@ func (s *session) record() {
 		}
 		s.saveSeen()
 	}
+	if k := agentSessionKey(); s.me.Parent == "" && k != "default" && k != s.me.Key {
+		s.me.Parent = k
+	}
 	_ = s.me.Save()
 }
 

@@ -446,8 +446,11 @@ oko status | up [--headless] [--lang en-US] [--proxy URL] [--idle 30m|off] | dow
   shows it).
 - Finished with the browser: `oko done` closes the tabs your session opened,
   and the browser when no other session ran a command within the idle limit
-  (never when the user has its window in front or the limit is off). In Claude Code
-  the SessionEnd hook from `oko hook install` runs it for you.
+  (never when the user has its window in front or the limit is off). Sessions
+  you named with `--session` inside your agent session are finished with it. On
+  an extension profile it closes only the tabs oko opened, never the user's
+  Chrome or tabs they handed over. In Claude Code the SessionEnd hook from
+  `oko hook install` runs it for you; when you stop using a tab mid-task, `oko close` it.
 - `navigator.webdriver` is false: Chrome starts with
   `--disable-blink-features=AutomationControlled` (+ `--test-type`, which hides
   Chrome's "unsupported flag" bar).
@@ -506,7 +509,10 @@ oko ext release          # give back this Chrome profile's tabs;  oko ext unpair
   hands. Ask the user
   to hand over a tab on that site; tabs oko opened itself are not bound.
 - `open --new`, `revive` and other new-tab paths need the popup's opt-in
-  "Let oko open its own tabs"; such tabs go into an orange "oko" group.
+  "Let oko open its own tabs"; such tabs all go into one background window of
+  oko's own, in one orange "oko" group, never into the user's window. oko never
+  focuses or raises the user's Chrome: showing a tab only switches it inside
+  oko's window.
 - Refused on an extension profile, with a reason: `window`, `viewport`, the
   element picker (`pick`, `picks`, `watch`), `perf trace|heap|lighthouse`,
   `up --headless/--proxy/--lang/--idle`. Only page-level CDP reaches the tab:

@@ -96,6 +96,12 @@ func sessionKey() string {
 	if sessionFlag != "" {
 		return sessionFlag
 	}
+	return agentSessionKey()
+}
+
+// agentSessionKey is the agent session the command runs in, from the
+// environment the agent sets, whatever --session says; "default" outside one.
+func agentSessionKey() string {
 	// Cursor's agent exports this in every shell command, per chat; it equals
 	// its hooks' conversation_id. Checked first: a Cursor agent started from a
 	// Claude Code shell inherits CLAUDE_CODE_SESSION_ID, and Cursor's id is the

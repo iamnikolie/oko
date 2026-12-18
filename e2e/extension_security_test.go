@@ -237,10 +237,11 @@ func TestExtensionReleaseReconnect(t *testing.T) {
 	// held after it.
 	h.mustJS("oko.setAllowNew(true)")
 	res := h.mustJS(`(async () => {
-		const create = chrome.tabs.create;
+		const create = chrome.tabs.create, createWin = chrome.windows.create;
 		chrome.tabs.create = async (o) => { const t = await create(o); await oko._dropAll(); return t; };
+		chrome.windows.create = async (o) => { const w = await createWin(o); await oko._dropAll(); return w; };
 		let err = '';
-		try { await oko._op({ op: 'createTab', url: 'about:blank', background: true }); } catch (e) { err = e.message; } finally { chrome.tabs.create = create; }
+		try { await oko._op({ op: 'createTab', url: 'about:blank', background: true }); } catch (e) { err = e.message; } finally { chrome.tabs.create = create; chrome.windows.create = createWin; }
 		const att = (await chrome.debugger.getTargets()).filter((t) => t.attached && t.type === 'page').length;
 		return err + '|' + att + '|' + (await oko.state()).tabs.length;
 	})()`)
@@ -1111,5 +1112,26 @@ func TestExtensionFrameInput(t *testing.T) {
 	}
 	if got := evalIn(own, `document.getElementById('email').value`); got != "raw" {
 		t.Fatalf("oko's own tab field holds %q", got)
+	}
+}
+
+// Tabs oko opens in the user's Chrome share one background window and one
+// "oko" group, and closing them leaves no group behind.
+func TestExtensionOwnTabsShareOneWindow(t *testing.T) {
+	h, _, _, _ := pairedExtension(t)
+	h.mustJS("oko.setAllowNew(true)")
+	res := h.mustJS(`(async () => {
+		const a = await oko._op({ op: 'createTab', url: 'about:blank', newWindow: true, background: true });
+		const b = await oko._op({ op: 'createTab', url: 'about:blank', background: true });
+		const c = await oko._op({ op: 'createTab', url: 'about:blank', newWindow: true, background: true });
+		const tabs = await Promise.all([a, b, c].map((x) => chrome.tabs.get(x.tabId)));
+		const wins = new Set(tabs.map((x) => x.windowId)).size;
+		const groups = (await chrome.tabGroups.query({ title: 'oko' })).length;
+		for (const x of [a, b, c]) await oko._op({ op: 'closeTab', tabId: x.tabId });
+		const left = (await chrome.tabGroups.query({ title: 'oko' })).length;
+		return wins + '|' + groups + '|' + left;
+	})()`)
+	if res != `"1|1|0"` {
+		t.Fatalf("windows|groups|groups after close = %s, want 1|1|0", res)
 	}
 }
