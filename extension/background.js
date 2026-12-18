@@ -649,8 +649,24 @@ function send(msg) {
 // goes away by retrying. Opening the popup or pairing again tries at once.
 const KEY_RETRY_MS = 10 * 60 * 1000;
 
+// starting is set while a connect() reads its settings, before open() sets
+// ws: the worker calls connect() from several places at once on start (load,
+// onStartup, onInstalled, the alarm), and two sockets then raced, the bridge
+// waiting 10 s on the one the extension dropped ("handshake: no answer").
+let starting = false;
+
 async function connect(force = false) {
+  if (starting) return;
   if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
+  starting = true;
+  try {
+    await connectNow(force);
+  } finally {
+    starting = false;
+  }
+}
+
+async function connectNow(force) {
   const { key, port } = await settings();
   if (!key) {
     link = 'unpaired';

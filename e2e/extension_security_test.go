@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1133,5 +1135,28 @@ func TestExtensionOwnTabsShareOneWindow(t *testing.T) {
 	})()`)
 	if res != `"1|1|0"` {
 		t.Fatalf("windows|groups|groups after close = %s, want 1|1|0", res)
+	}
+}
+
+// Several connect() calls at once (the worker starts them from load,
+// onStartup, onInstalled and the alarm) open one link, not two sockets of
+// which the bridge then waits on the dropped one.
+func TestExtensionConnectOnce(t *testing.T) {
+	h, c, _, _ := pairedExtension(t)
+	if err := c.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { // starts the bridge again and waits for the extension
+		_ = exec.Command(bin, "-p", "mine", "tabs").Run()
+		close(done)
+	}()
+	waitFor(t, func() bool { return strings.Contains(oko(t, "ext", "status"), "bridge 127.0.0.1") })
+	h.mustJS("Promise.all([oko.connect(), oko.connect(), oko.connect()])")
+	<-done
+	time.Sleep(11 * time.Second) // past the bridge's handshake timeout
+	lg, _ := os.ReadFile(filepath.Join(home, "extension", "bridge.log"))
+	if strings.Contains(string(lg), "no answer within") {
+		t.Fatalf("a second socket was left hanging:\n%s", lg)
 	}
 }
