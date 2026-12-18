@@ -713,10 +713,39 @@ const RELOAD_GUARD_MS = 10 * 60 * 1000;
 // the extension files oko carries. Chrome never re-reads an unpacked folder
 // by itself: when the folder already holds that build and this worker runs
 // another, the extension reloads itself from it.
+// sourceText is what this worker's own files held when it started (only for
+// an extension loaded from a checkout, BUILD 'source').
+const SOURCE_FILES = ['background.js', 'protocol.js', 'restricted.js', 'scrub.js'];
+async function sourceText() {
+  try {
+    const parts = await Promise.all(SOURCE_FILES.map(async (f) =>
+      (await fetch(chrome.runtime.getURL(f), { cache: 'no-store' })).text()));
+    return parts.join('\n');
+  } catch {
+    return '';
+  }
+}
+const startedSource = BUILD === 'source' ? sourceText() : Promise.resolve('');
+
+// reloadIfSourceChanged: an extension loaded from a checkout carries no build
+// to compare, so it compares its files on disk with the ones it started from
+// and reloads once they differ. Chrome never re-reads them by itself.
+async function reloadIfSourceChanged() {
+  const was = await startedSource;
+  const now = await sourceText();
+  if (!was || !now || was === now) return;
+  const { reloadedFor } = await chrome.storage.local.get('reloadedFor');
+  const mark = 'source:' + now.length;
+  if (reloadedFor && reloadedFor.build === mark && Date.now() - reloadedFor.at < RELOAD_GUARD_MS) return;
+  await chrome.storage.local.set({ reloadedFor: { build: mark, at: Date.now() } });
+  chrome.runtime.reload();
+}
+
 async function checkBuild(want, dir) {
   bridgeBuild = want || '';
   buildNote = '';
-  if (!want || want === BUILD || BUILD === 'source') return; // 'source': loaded from a checkout
+  if (BUILD === 'source') return reloadIfSourceChanged(); // loaded from a checkout
+  if (!want || want === BUILD) return;
   if (await diskBuild() !== want) {
     buildNote = 'This oko extension is older than oko and is loaded from a folder oko does not keep up to date. '
       + 'Remove it at chrome://extensions and load ' + (dir || "the folder 'oko ext path' prints") + ' instead.';
