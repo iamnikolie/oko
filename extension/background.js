@@ -1020,13 +1020,6 @@ async function ownPlace() {
   } catch { return null; }
 }
 
-async function ownGroup(windowId) {
-  try {
-    const gs = await chrome.tabGroups.query({ windowId, title: 'oko' });
-    return gs.length ? gs[0].id : null;
-  } catch { return null; }
-}
-
 async function openOwnTab(url) {
   let prev = null;
   try { prev = await chrome.windows.getLastFocused(); } catch { /* none */ }
@@ -1040,15 +1033,6 @@ async function openOwnTab(url) {
     tab = win.tabs[0];
     await chrome.storage.session.set({ okoWindow: windowId });
   }
-  try {
-    const group = await ownGroup(windowId);
-    if (group !== null) {
-      await chrome.tabs.group({ tabIds: [tab.id], groupId: group });
-    } else {
-      const g = await chrome.tabs.group({ tabIds: [tab.id], createProperties: { windowId } });
-      await chrome.tabGroups.update(g, { title: 'oko', color: 'orange' });
-    }
-  } catch { /* groups are cosmetic */ }
   // Chrome was the app in front and the user was in another window: keep
   // them there (macOS may order the new window in front despite focused:false).
   if (prev && prev.focused && prev.id !== windowId) {
@@ -1060,10 +1044,10 @@ async function openOwnTab(url) {
   return tab;
 }
 
-// closeOwnTab takes the tab out of its group before closing it: Chrome keeps
-// a group whose last tab (or window) closed as a saved group on the bookmarks
-// bar, and oko's would pile up there. A group whose tabs were all ungrouped
-// is deleted instead.
+// oko puts its tabs in no tab group: Chrome keeps every group whose window
+// closes as a saved group on the bookmarks bar, and one "oko" group per
+// window piled up there. closeOwnTab still ungroups before closing, so a
+// group left by an older version is deleted, not saved.
 async function closeOwnTab(tabId) {
   if (controlled.get(tabId)?.own) {
     try { await chrome.tabs.ungroup(tabId); } catch { /* not grouped */ }
@@ -1134,9 +1118,9 @@ async function op(m) {
       const url = m.url || 'about:blank';
       const why = restricted(url);
       if (why) throw new Error(why);
-      // Every tab oko opens goes into one background window of its own, in
-      // one "oko" group: never into the window the user works in, never a new
-      // window (and group) per tab. The window is created unfocused, and if
+      // Every tab oko opens goes into one background window of its own, never
+      // into the window the user works in, never a new window per tab, in no
+      // tab group (see closeOwnTab). The window is created unfocused, and if
       // Chrome raised it anyway (macOS does), the window the user was in gets
       // its focus back.
       const tab = await openOwnTab(url);

@@ -510,7 +510,7 @@ oko ext release          # give back this Chrome profile's tabs;  oko ext unpair
   to hand over a tab on that site; tabs oko opened itself are not bound.
 - `open --new`, `revive` and other new-tab paths need the popup's opt-in
   "Let oko open its own tabs"; such tabs all go into one background window of
-  oko's own, in one orange "oko" group, never into the user's window. oko never
+  oko's own, in no tab group, never into the user's window. oko never
   focuses or raises the user's Chrome: showing a tab only switches it inside
   oko's window. A tab oko opened and has not driven for 6 h closes by
   itself (handed-over tabs are only let go, never closed).

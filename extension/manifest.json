@@ -5,7 +5,7 @@
   "description": "Lets the oko CLI drive the tabs you hand over, through a bridge on 127.0.0.1. Local only.",
   "minimum_chrome_version": "125",
   "icons": { "128": "icons/oko-128.png" },
-  "permissions": ["debugger", "tabs", "storage", "alarms", "tabGroups"],
+  "permissions": ["debugger", "tabs", "storage", "alarms"],
   "host_permissions": ["http://127.0.0.1/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": {

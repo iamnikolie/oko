@@ -64,8 +64,8 @@ others; `oko ext stop` stops it for all.
   stays).
 - Then any command with `-p mine`: `oko -p mine snap`, `oko -p mine click e12`, …
 - oko sees only the tabs you gave it. To let it open tabs of its own, turn on
-  **Let oko open its own tabs** in the popup; those tabs land in an orange
-  "oko" group and are marked "opened by oko" in the popup.
+  **Let oko open its own tabs** in the popup; those tabs open in a background
+  window of oko's own and are marked "opened by oko" in the popup.
 - Not possible: Chrome's own pages (`chrome://…`), the Web Store, other
   extensions' pages. `file://` pages need **Allow access to file URLs** on the
   extension's details page.

@@ -1117,8 +1117,8 @@ func TestExtensionFrameInput(t *testing.T) {
 	}
 }
 
-// Tabs oko opens in the user's Chrome share one background window and one
-// "oko" group, and closing them leaves no group behind.
+// Tabs oko opens in the user's Chrome share one background window and are
+// in no tab group (Chrome saves every closed group to the bookmarks bar).
 func TestExtensionOwnTabsShareOneWindow(t *testing.T) {
 	h, _, _, _ := pairedExtension(t)
 	h.mustJS("oko.setAllowNew(true)")
@@ -1128,13 +1128,12 @@ func TestExtensionOwnTabsShareOneWindow(t *testing.T) {
 		const c = await oko._op({ op: 'createTab', url: 'about:blank', newWindow: true, background: true });
 		const tabs = await Promise.all([a, b, c].map((x) => chrome.tabs.get(x.tabId)));
 		const wins = new Set(tabs.map((x) => x.windowId)).size;
-		const groups = (await chrome.tabGroups.query({ title: 'oko' })).length;
+		const grouped = tabs.filter((x) => x.groupId !== -1).length;
 		for (const x of [a, b, c]) await oko._op({ op: 'closeTab', tabId: x.tabId });
-		const left = (await chrome.tabGroups.query({ title: 'oko' })).length;
-		return wins + '|' + groups + '|' + left;
+		return wins + '|' + grouped;
 	})()`)
-	if res != `"1|1|0"` {
-		t.Fatalf("windows|groups|groups after close = %s, want 1|1|0", res)
+	if res != `"1|0"` {
+		t.Fatalf("windows|grouped tabs = %s, want 1|0", res)
 	}
 }
 
@@ -1161,8 +1160,7 @@ func TestExtensionConnectOnce(t *testing.T) {
 	}
 }
 
-// A tab oko opened itself and has not driven for the idle limit is closed
-// (with no group left behind); a tab it drove recently and a tab the user
+// A tab oko opened itself and has not driven for the idle limit is closed; a tab it drove recently and a tab the user
 // handed over stay open.
 func TestExtensionIdleClosesOwnTabs(t *testing.T) {
 	h, _, tab, _ := pairedExtension(t)
@@ -1173,10 +1171,9 @@ func TestExtensionIdleClosesOwnTabs(t *testing.T) {
 		const closed = await oko._closeIdle(Date.now() + 7 * 3600 * 1000);
 		const gone = await chrome.tabs.get(a.tabId).then(() => false, () => true);
 		const handed = await chrome.tabs.get(%d).then(() => true, () => false);
-		const groups = (await chrome.tabGroups.query({ title: 'oko' })).length;
-		return none + '|' + closed + '|' + gone + '|' + handed + '|' + groups;
+		return none + '|' + closed + '|' + gone + '|' + handed;
 	})()`, tab))
-	if res != `"0|1|true|true|0"` {
-		t.Fatalf("closed now|closed after 7h|own gone|handed open|groups = %s, want 0|1|true|true|0", res)
+	if res != `"0|1|true|true"` {
+		t.Fatalf("closed now|closed after 7h|own gone|handed open = %s, want 0|1|true|true", res)
 	}
 }
