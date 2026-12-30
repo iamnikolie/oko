@@ -32,6 +32,26 @@ Refs (`e12`) stay valid while the element exists; after navigation run `snap`
 again. Targets everywhere accept a ref (`e12` / `@e12`), `text=Sign in`
 (best visible match, interactive first), or a CSS selector (`'#email'`).
 
+## Searching the web
+
+```sh
+oko search "quiet split keyboard"        # google; moves on to bing, then ddg if it is blocked
+oko search -e bing "quiet split keyboard" --page 2   # google | bing | ddg | brave
+oko click e3                             # open a result (add --js if a consent dialog covers the page)
+oko read                                 # then read it
+oko back                                 # to the results; refs are new: search again or snap
+```
+
+Prints organic results only: title, address, snippet, ref. bing and ddg give full
+addresses, so `oko open <address>` works; google and brave mostly hide them
+(`address hidden`), so click the ref. `--max N` (10), `--json`, `--new` for
+a separate window. Compare engines by running `search -e` for each.
+
+When a page is a human check instead of content, `open` and `read` print
+`blocked: …` and `search` tries the next engine. Do not try to get past it: ask
+the user to solve it in the window, or use another source. Search at a
+person's pace; bursts of queries are what triggers these checks.
+
 ## Reading
 
 Which one: **understand** a page → `read`; **act** on it → `snap` (refs);
@@ -489,8 +509,10 @@ oko ext release          # give back this Chrome profile's tabs;  oko ext unpair
 - Several Chrome profiles: each is paired under its own oko profile
   (`oko ext pair -p lg` in the second one) and all stay connected; `-p lg`
   drives the tabs given in that Chrome profile, `-p mine` the first one's. With
-  a single paired Chrome profile any extension profile name reaches it. Ask the
-  user which Chrome profile a task is for when several are paired.
+  a single paired Chrome profile any extension profile name reaches it. Run
+  `oko ext status` first and use a name it lists: `mine` may not be paired, and
+  another unpaired name launches a separate empty Chrome. Ask the user which
+  Chrome profile a task is for when several are paired.
 
 - oko sees and drives only handed-over tabs. With none, commands fail with
   "no tab is handed to oko": ask the user to click the oko icon on the tab and

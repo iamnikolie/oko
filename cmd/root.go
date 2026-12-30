@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -124,13 +125,40 @@ func agentSessionKey() string {
 	return "default"
 }
 
+// seconds is a duration flag that also takes a bare number of seconds.
+type seconds time.Duration
+
+func (d *seconds) String() string { return time.Duration(*d).String() }
+func (d *seconds) Type() string   { return "duration" }
+func (d *seconds) Set(v string) error {
+	if n, err := strconv.ParseUint(v, 10, 31); err == nil {
+		*d = seconds(time.Duration(n) * time.Second)
+		return nil
+	}
+	t, err := time.ParseDuration(v)
+	*d = seconds(t)
+	return err
+}
+
+var versionCmd = &cobra.Command{
+	Use:   "version",
+	Short: "Print the oko version",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		fmt.Fprintln(stdout, "oko version "+buildVersion())
+		return nil
+	},
+}
+
 func init() {
+	rootCmd.AddCommand(versionCmd)
 	pf := rootCmd.PersistentFlags()
 	pf.StringVarP(&profileName, "profile", "p", envOr("OKO_PROFILE", "default"), "browser profile (own Chrome, logins and port) [$OKO_PROFILE]")
 	pf.StringVarP(&tabFlag, "tab", "t", os.Getenv("OKO_TAB"), "tab id prefix (at least 4 characters) to act on instead of the current tab [$OKO_TAB]")
 	pf.StringVar(&sessionFlag, "session", os.Getenv("OKO_SESSION"), "caller identity owning a current tab; default $CURSOR_CONVERSATION_ID, $ANTIGRAVITY_CONVERSATION_ID, $CLAUDE_CODE_SESSION_ID or $CODEX_THREAD_ID, else shared 'default' [$OKO_SESSION]")
 	pf.BoolVar(&jsonOutput, "json", false, "JSON output")
-	pf.DurationVar(&timeout, "timeout", 20*time.Second, "overall command timeout")
+	timeout = 20 * time.Second
+	pf.Var((*seconds)(&timeout), "timeout", "overall command timeout: 45s, 2m, or plain seconds")
 	pf.StringVar(&dialogPolicy, "dialog", os.Getenv("OKO_DIALOG"), "answer confirm/prompt/beforeunload dialogs: accept or dismiss; default accept, dismiss on an extension profile [$OKO_DIALOG]")
 	pf.StringVar(&dialogText, "prompt-text", "", "text to answer prompt() dialogs with")
 	pf.BoolVar(&forceFlag, "force", false, "take a tab another session owns (open, close, revive), or act on a page whose origin changed since your last command")

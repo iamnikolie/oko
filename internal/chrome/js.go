@@ -111,3 +111,9 @@ const EndLiveWatchJS = `() => {
  delete window.__okoLiveObs;
  delete window.__okoLive;
 }`
+
+//go:embed search.js
+var SearchJS string
+
+//go:embed blocked.js
+var BlockedJS string

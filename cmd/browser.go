@@ -398,10 +398,18 @@ func printPageLine(p *rod.Page) error {
 	if err != nil {
 		return err
 	}
+	blocked := blockedReason(p)
 	if jsonOutput {
-		return printJSON(map[string]string{"tab": shortID(p.TargetID), "title": info.Title, "url": info.URL})
+		m := map[string]string{"tab": shortID(p.TargetID), "title": info.Title, "url": info.URL}
+		if blocked != "" {
+			m["blocked"] = blocked
+		}
+		return printJSON(m)
 	}
 	fmt.Fprintf(stdout, "%s  %s\n%s\n", shortID(p.TargetID), info.Title, info.URL)
+	if blocked != "" {
+		fmt.Fprintf(stdout, "blocked: %s. %s\n", blocked, blockedHelp)
+	}
 	return nil
 }
 

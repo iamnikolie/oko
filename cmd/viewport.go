@@ -30,15 +30,18 @@ var (
 const minWindowWidth = 500
 
 var viewportCmd = &cobra.Command{
-	Use:   "viewport <WxH|reset>",
+	Use:   "viewport <WxH|W H|reset>",
 	Short: "Set the page viewport: window resize, or device emulation for phones (--mobile / width < 500)",
 	Long: "Widths of 500 and up resize the window (no background process).\n" +
 		"--mobile or a narrower width emulates a device: exact size, mobile layout,\n" +
 		"touch, device pixel ratio (--scale, default 3 with --mobile). A small\n" +
 		"background 'oko' process keeps the emulation alive until 'oko viewport reset'\n" +
 		"or the tab closes.",
-	Args: cobra.ExactArgs(1),
+	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) == 2 {
+			args = []string{args[0] + "x" + args[1]}
+		}
 		if args[0] == "reset" {
 			return run(func(s *session) error {
 				p, err := s.page()

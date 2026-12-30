@@ -83,6 +83,9 @@ var readCmd = &cobra.Command{
 					}
 				}
 			}
+			if b := blockedReason(p); b != "" && len(args) == 0 {
+				fmt.Fprintf(stderr, "oko: blocked: %s. %s\n", b, blockedHelp)
+			}
 			cut := 0
 			if readMax > 0 && len([]rune(md)) > readMax {
 				rs := []rune(md)

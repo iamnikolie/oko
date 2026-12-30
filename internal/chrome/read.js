@@ -12,6 +12,12 @@ function (opts) {
     try {
       const u = new URL(h, doc.baseURI);
       if (/^(javascript|data|vbscript):$/.test(u.protocol)) return '';
+      if (/(^|\.)bing\.com$/.test(u.hostname) && u.pathname.startsWith('/ck/')) {
+        // Bing's click redirect carries the target in base64.
+        const v = u.searchParams.get('u') || '';
+        const t = v.startsWith('a1') ? atob(v.slice(2).replace(/-/g, '+').replace(/_/g, '/')) : '';
+        if (/^https?:\/\/[\x21-\x7e]+$/.test(t)) return t;
+      }
       return u.origin === location.origin ? (u.pathname + u.search + u.hash) : u.href;
     } catch (e) { return h; }
   }
