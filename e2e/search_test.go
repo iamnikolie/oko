@@ -60,6 +60,18 @@ func TestSearchSeveralWays(t *testing.T) {
 	oko(t, "close")
 }
 
+// Sources answer without a browser: this profile has none running.
+func TestSearchSources(t *testing.T) {
+	t.Setenv("OKO_SEARCH_TEST_BASE", base)
+	t.Setenv("OKO_PROFILE", "sources")
+	r := oko(t, "search", "-e", "arxiv,github,wiki,hn,papers", "quiet keyboard")
+	must(t, r, "[arxiv] Quiet Keyboards", "https://arxiv.org/abs/2601.00001v1", "2026-01-02 · We press keys.",
+		"[github] someone/quiet", "7 stars, last push 2026-02-03", "https://en.wikipedia.org/wiki/Quiet_keyboard%3F", "Quiet & small",
+		"https://news.ycombinator.com/item?id=42", "3 points, 5 comments", "On quiet keys", "https://doi.org/10.1/x", "Doe et al.")
+	mustNot(t, r, "javascript:", "untitled", "started chrome")
+	must(t, oko(t, "status"), "sources: stopped")
+}
+
 func TestSearchFallsBack(t *testing.T) {
 	// google's page has no results there, so bing answers.
 	srv := serve("localhost", redirectSerp(base))

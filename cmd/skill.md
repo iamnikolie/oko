@@ -45,6 +45,7 @@ oko read --follow e2 e5                  # then read the results you pick: one c
 oko read https://a… https://b…           # pages you know the address of: all at once, seconds for ten
 oko search -e google,bing "…"            # both at the same time, merged; -e all adds ddg; brave asks for a check every time
 oko search "…" --also "other words"      # a second phrasing in the same call (up to 3), all engines
+oko search -e arxiv,papers "…"           # sites' own free search, no browser: arxiv, papers (Crossref), github, hn, wiki
 ```
 
 Prints organic results only: title, address, snippet, ref. bing and ddg give full

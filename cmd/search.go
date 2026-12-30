@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,7 +87,10 @@ func searchURL(engine, q string, n int) (string, error) {
 			return "", errors.New("ddg has no numbered pages; use -e google, bing or brave with --page")
 		}
 	default:
-		return "", fmt.Errorf("unknown engine %q: google, bing, ddg or brave", engine)
+		if sources[engine] != nil {
+			return sourceURL(engine, q, n), nil
+		}
+		return "", fmt.Errorf("unknown engine %q: google, bing, ddg, brave, or a source: arxiv, papers, github, hn, wiki", engine)
 	}
 	// The e2e suite serves saved result pages instead of the live engines.
 	if t := os.Getenv("OKO_SEARCH_TEST_BASE"); t != "" {
@@ -158,7 +162,9 @@ var searchCmd = &cobra.Command{
 		"-e google,bing (or -e all) asks the engines at the same time in tabs of their\n" +
 		"own and merges the results: pages found high up, or by several, come first.\n" +
 		"--also \"other words\" asks a second and third way in the same call, which finds\n" +
-		"more than one long query. --read 3 also reads the first three results.",
+		"more than one long query. --read 3 also reads the first three results.\n\n" +
+		"-e also takes sources with a free search of their own, asked without a browser:\n" +
+		"arxiv, papers (Crossref), github (repositories), hn (Hacker News), wiki.",
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		q := strings.TrimSpace(strings.Join(args, " "))
@@ -184,7 +190,8 @@ var searchCmd = &cobra.Command{
 			return errors.New("--page needs -e: name the engine whose results you are paging through")
 		}
 		merge := searchEngine != "" && len(engines) > 1 || len(searchAlso) > 0
-		if merge {
+		web := slices.ContainsFunc(engines, func(e string) bool { return sources[e] == nil })
+		if merge = merge || !web; merge {
 			if searchEngine == "" {
 				engines = searchAll
 			}
@@ -197,7 +204,7 @@ var searchCmd = &cobra.Command{
 			if !cmd.Flag("timeout").Changed {
 				timeout += time.Duration(len(searchAlso)*10+searchRead*4) * time.Second
 			}
-			return mergedSearch(engines, append([]string{q}, searchAlso...))
+			return mergedSearch(engines, append([]string{q}, searchAlso...), web || searchRead > 0)
 		}
 		urls := make([]string, len(engines))
 		for i, e := range engines {
@@ -265,7 +272,8 @@ func noResults(why []string) error {
 
 // mergedSearch asks every engine every query: engines at the same time, each
 // in a tab of its own, the queries of one engine one after another.
-func mergedSearch(engines, queries []string) error {
+// browser says whether any of it needs Chrome.
+func mergedSearch(engines, queries []string, browser bool) error {
 	urls := make([][]string, len(engines))
 	for i, e := range engines {
 		for _, q := range queries {
@@ -276,26 +284,41 @@ func mergedSearch(engines, queries []string) error {
 			urls[i] = append(urls[i], u)
 		}
 	}
-	return run(func(s *session) error {
+	work := func(s *session) error {
 		was := s.me.Tab
 		pages := make([][]*searchPage, len(engines))
 		why := make([][]string, len(engines))
 		var wg sync.WaitGroup
 		for i, e := range engines {
-			p, err := s.newPage("about:blank", true)
-			if err != nil {
-				return err
+			var p *rod.Page
+			if sources[e] == nil {
+				var err error
+				if p, err = s.newPage("about:blank", true); err != nil {
+					return err
+				}
+				s.watchDialogs(p)
 			}
-			s.watchDialogs(p)
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				defer func() { _ = p.Close() }()
+				if p != nil {
+					defer func() { _ = p.Close() }()
+				}
 				for k, u := range urls[i] {
 					if k > 0 {
 						pause(400*time.Millisecond, 1200*time.Millisecond)
 					}
-					r, blocked, err := s.searchOn(p.Timeout(20*time.Second), e, u)
+					if p == nil && k > 0 && e == "arxiv" {
+						time.Sleep(3 * time.Second) // arXiv asks for this between requests
+					}
+					var r *searchPage
+					var blocked string
+					var err error
+					if p == nil {
+						r, err = searchSource(s.ctx, s.prof, e, u)
+					} else {
+						r, blocked, err = s.searchOn(p.Timeout(20*time.Second), e, u)
+					}
 					switch {
 					case err != nil:
 						why[i] = append(why[i], e+": "+err.Error())
@@ -340,7 +363,17 @@ func mergedSearch(engines, queries []string) error {
 			}
 		}
 		return printSearch(nil, strings.Join(used, "+"), strings.Join(queries, " | "), r, true)
-	})
+	}
+	if browser {
+		return run(work)
+	}
+	p, err := chrome.Load(profileName)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return work(&session{ctx: ctx, prof: p, me: p.Session(sessionKey())})
 }
 
 func (s *session) searchTab() (*rod.Page, error) {
@@ -599,7 +632,7 @@ func printPages(rs []searchResult) {
 
 func init() {
 	f := searchCmd.Flags()
-	f.StringVarP(&searchEngine, "engine", "e", "", "google, bing, ddg or brave, several (google,bing) or all (default: google, then bing and ddg if it is blocked)")
+	f.StringVarP(&searchEngine, "engine", "e", "", "google, bing, ddg or brave, several (google,bing) or all (default: google, then bing and ddg if it is blocked); or arxiv, papers, github, hn, wiki")
 	f.StringArrayVar(&searchAlso, "also", nil, "ask this too and merge the results; up to 3 times, all engines unless -e names some")
 	f.IntVar(&searchMax, "max", 10, "result limit")
 	f.IntVar(&searchPageNo, "page", 1, "results page (needs -e)")

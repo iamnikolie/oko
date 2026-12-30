@@ -1,0 +1,1 @@
+{"message": {"items": [{"title": ["On <i>quiet</i> keys"], "DOI": "10.1/x", "issued": {"date-parts": [[null]]}, "author": [{"family": "Doe"}, {"family": "Roe"}]}, {"DOI": "10.1/untitled"}]}}
