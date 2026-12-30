@@ -85,6 +85,13 @@ func TestDesk(t *testing.T) {
 	must(t, waited.String(), "solved")
 	oko(t, person, "wait", "--text", "Nothing waits for you")
 
+	// A site that asks again right after is not worth the person's time.
+	passed.Store(false)
+	must(t, oko(t, "open", wall+"/a"), "asks again although the user has just passed")
+	must(t, oko(t, "desk", "ls"), "nothing waits")
+	passed.Store(true)
+	oko(t, "open", wall+"/a")
+
 	// A question with answers.
 	ask := oko(t, "desk", "ask", "Which account?", "--option", "Work", "--option", "Home")
 	id = strings.Fields(ask)[0]

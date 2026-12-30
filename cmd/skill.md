@@ -43,7 +43,7 @@ oko back                                 # to the results; refs are new: search 
 oko search "…" --read 3                  # research in one call: results plus the start of the first 3 pages
 oko read --follow e2 e5                  # then read the results you pick: one call, your tab keeps the results
 oko read https://a… https://b…           # pages you know the address of: all at once, seconds for ten
-oko search -e google,bing "…"            # both at the same time, merged; -e all adds brave and ddg
+oko search -e google,bing "…"            # both at the same time, merged; -e all adds ddg; brave asks for a check every time
 oko search "…" --also "other words"      # a second phrasing in the same call (up to 3), all engines
 ```
 

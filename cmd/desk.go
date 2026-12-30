@@ -41,6 +41,7 @@ type problem struct {
 	Last     time.Time `json:"last"`
 	Waiting  time.Time `json:"waiting,omitzero"` // an agent waited for it at this time
 	State    string    `json:"state"`            // open, solved, skipped, expired
+	Passed   bool      `json:"passed,omitempty"` // a person passed the check
 	Answer   string    `json:"answer,omitempty"`
 	Note     string    `json:"note,omitempty"`
 }
@@ -54,6 +55,7 @@ const (
 	deskExpiry = 24 * time.Hour // an open problem nobody met again
 	deskKeep   = 2 * time.Hour  // a closed one, so 'desk wait' can read it
 	deskRest   = 10 * time.Minute
+	deskAgain  = time.Hour // a check back this soon after a person passed it is not worth their time
 )
 
 func deskDir() string { return filepath.Join(chrome.Home(), "desk") }
@@ -129,10 +131,17 @@ func deskOff(p *chrome.Profile) bool {
 	return qaActive != nil || p.State.Headless && os.Getenv("OKO_DESK") != "1"
 }
 
+var errAgain = errors.New("asks again although the user has just passed its check")
+
 func putProblem(n *problem) (id string, err error) {
+	var err2 error
 	err = deskEdit(func(d *deskData) {
 		now := time.Now()
 		for _, p := range d.Problems {
+			if n.Kind == "check" && p.Passed && p.Site == n.Site && p.Profile == n.Profile && now.Sub(p.Last) < deskAgain {
+				err2 = errAgain
+				return
+			}
 			if p.State == "open" && p.Kind == n.Kind && p.Site == n.Site && p.Profile == n.Profile && (n.Kind == "check" || p.Reason == n.Reason) {
 				p.Count++
 				p.Last, p.URL, p.Reason, p.Options = now, n.URL, n.Reason, n.Options
@@ -152,6 +161,9 @@ func putProblem(n *problem) (id string, err error) {
 		d.Problems = append(d.Problems, n)
 		id = n.ID
 	})
+	if err == nil {
+		err = err2
+	}
 	return id, err
 }
 
@@ -161,6 +173,9 @@ func (s *session) noteBlocked(url, reason, tab string) string {
 		return blockedHelp
 	}
 	id, err := putProblem(&problem{Kind: "check", Site: siteOf(url), Reason: reason, URL: url, Profile: s.prof.Name, Tab: tab, Sessions: []string{s.me.Key}})
+	if errors.Is(err, errAgain) {
+		return siteOf(url) + " " + err.Error() + ": use another source"
+	}
 	if err != nil {
 		return blockedHelp
 	}
@@ -454,6 +469,11 @@ var deskShowCmd = &cobra.Command{
 			if err := deskClose(it.ID, "solved", ""); err != nil {
 				return err
 			}
+			_ = deskEdit(func(d *deskData) {
+				if p := d.find(it.ID); p != nil {
+					p.Passed = true
+				}
+			})
 			if ts, err := s.tabs(); mine && err == nil && len(ts) > 1 {
 				_ = p.Close()
 			}

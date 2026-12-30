@@ -46,15 +46,16 @@ func TestSearchSeveralWays(t *testing.T) {
 	t.Setenv("OKO_SEARCH_TEST_BASE", base)
 	t.Setenv("OKO_SESSION", "ways")
 	oko(t, "open", base+"/article.html")
-	// brave asks for a human check; the others still answer.
 	r := oko(t, "search", "quiet keyboard", "--also", "split keyboard", "--timeout", "40")
-	must(t, r, `google+bing+ddg: "quiet keyboard | split keyboard"`, "skipped brave", "Decoded result", "Late result")
+	must(t, r, `google+bing+ddg: "quiet keyboard | split keyboard"`, "Decoded result", "Late result")
 	if n := strings.Count(r, "Decoded result"); n != 1 {
 		t.Fatalf("one page listed %d times:\n%s", n, r)
 	}
 	if tabs := oko(t, "tabs"); strings.Count(tabs, "  you  ") != 1 || !strings.Contains(tabs, "article.html") {
 		t.Fatalf("tabs after a merged search:\n%s", tabs)
 	}
+	// brave asks for a human check; the others still answer.
+	must(t, oko(t, "search", "-e", "bing,brave", "x"), "skipped brave: the page shows a captcha", "Decoded result")
 	must(t, oko(t, "!", "search", "x", "--also", "a", "--also", "b", "--also", "c", "--also", "d"), "up to 3")
 	oko(t, "close")
 }

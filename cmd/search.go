@@ -57,7 +57,8 @@ var (
 )
 
 // searchAll is what -e all means, and what --also asks when no engine is named.
-var searchAll = []string{"google", "bing", "brave", "ddg"}
+// Not brave: it asks for a human check on every query, passed or not.
+var searchAll = []string{"google", "bing", "ddg"}
 
 // searchURL is the address of results page n (from 1) for query q.
 func searchURL(engine, q string, n int) (string, error) {
