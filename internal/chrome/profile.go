@@ -168,6 +168,10 @@ func checkHome(home string, uid int) error {
 	return nil
 }
 
+// ExtProfile is the name kept for the user's own Chrome. It is an extension
+// profile even before pairing, so a command on it never launches a Chrome.
+const ExtProfile = "mine"
+
 // Load opens (creating if needed) the named profile and assigns it a port.
 func Load(name string) (*Profile, error) {
 	if !nameRe.MatchString(name) {
@@ -186,6 +190,9 @@ func Load(name string) (*Profile, error) {
 		return nil, err
 	}
 	p.State = st
+	if name == ExtProfile {
+		p.State.Extension = true
+	}
 	return p, nil
 }
 

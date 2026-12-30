@@ -21,7 +21,7 @@ import (
 // oko launched; what needs the whole browser is refused up front.
 
 // defaultExtProfile is the profile 'oko ext pair' sets up when -p is not given.
-const defaultExtProfile = "mine"
+const defaultExtProfile = chrome.ExtProfile
 
 // extWait bounds how long a command waits for the extension to (re)connect.
 // The extension retries at once while it holds a tab and every 30 s otherwise.
@@ -50,7 +50,7 @@ func checkExtSupport(cmd *cobra.Command) error {
 		return nil
 	}
 	switch name {
-	case "ext", "skill", "help", "completion", "hook":
+	case "ext", "skill", "help", "completion", "hook", "version":
 		return nil
 	}
 	p, err := chrome.Load(profileName)
@@ -112,6 +112,9 @@ func readyExtension(ctx context.Context, c *bridge.Client, p *chrome.Profile) (b
 		return st, err
 	}
 	if !st.Paired {
+		if len(st.Links) > 0 {
+			return st, errNotPairedName(p.Name, st.Links)
+		}
 		return st, fmt.Errorf("profile %s drives your Chrome through the oko extension, but no extension is paired: run 'oko ext pair -p %s'", p.Name, p.Name)
 	}
 	if st.Ready {
@@ -127,6 +130,19 @@ func readyExtension(ctx context.Context, c *bridge.Client, p *chrome.Profile) (b
 		return st, errors.New("the oko extension is not connected: is Chrome running with the oko extension on? Its popup shows the link state")
 	}
 	return st, nil
+}
+
+// errNotPairedName says which profiles reach a paired Chrome when name does not.
+func errNotPairedName(name string, links []bridge.Link) error {
+	var names []string
+	for _, l := range links {
+		n := "-p " + l.Name
+		if !l.Connected {
+			n += " (not connected)"
+		}
+		names = append(names, n)
+	}
+	return fmt.Errorf("no Chrome is paired as %s; paired: %s. Use one of them (ask the user which if unclear)", name, strings.Join(names, ", "))
 }
 
 // stopExtension gives the tabs of oko profile name back ('oko down'), or of
