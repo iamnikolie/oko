@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -81,6 +82,9 @@ func connect(ctx context.Context, launch bool) (*session, error) {
 			return nil, errNotRunning
 		}
 		launched = true
+		if _, err := os.Stat(p.UserDataDir()); err != nil && p.Name != "default" {
+			fmt.Fprintf(stderr, "oko: profile %s is new: an empty browser with no logins (yours: %s)\n", p.Name, strings.Join(otherProfiles(p.Name), ", "))
+		}
 		ws, err = p.Launch(ctx, p.State.Headless || qaActive != nil)
 		if err != nil {
 			return nil, err
@@ -92,6 +96,16 @@ func connect(ctx context.Context, launch bool) (*session, error) {
 		return nil, fmt.Errorf("attach to chrome on port %d: %w", p.State.Port, err)
 	}
 	return &session{ctx: ctx, prof: p, b: b, me: p.Session(sessionKey()), launched: launched}, nil
+}
+
+func otherProfiles(name string) []string {
+	out := []string{}
+	for _, n := range chrome.Profiles() {
+		if n != name {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // useProfile takes the current profile's command lease (see chrome.Profile.Use).
@@ -279,14 +293,27 @@ func (s *session) page() (*rod.Page, error) {
 			}
 		}
 		if t == nil {
-			t = s.freeTab(ts)
+			// Others must see the choice before they make theirs.
+			unlock, err := s.prof.TabLock(s.ctx)
+			if err != nil {
+				return nil, err
+			}
+			s.owners = nil
+			if t = s.freeTab(ts); t != nil {
+				s.setCurrent(t.TargetID)
+				err = s.me.Save()
+			}
+			unlock()
+			if err != nil {
+				return nil, err
+			}
 		}
 		if t == nil && s.prof.State.Extension && len(ts) > 0 {
 			return nil, fmt.Errorf("every tab handed to oko is held by another oko session (see 'oko -p %s tabs'); "+
 				"use --tab <id>, or hand over another tab", s.prof.Name)
 		}
 		if t == nil {
-			p, err := s.b.Page(proto.TargetCreateTarget{URL: "about:blank", NewWindow: s.newTargetWindow(), Background: true})
+			p, err := s.newPage("about:blank", s.newTargetWindow())
 			if err != nil {
 				return nil, err
 			}
@@ -434,6 +461,22 @@ func (s *session) makeCurrent(id proto.TargetTargetID) {
 	if s.owner(id) == "" {
 		s.claim(id)
 	}
+}
+
+// newPage opens a background tab owned by this session. The claim is saved
+// before anyone else looks for a free tab.
+func (s *session) newPage(url string, window bool) (*rod.Page, error) {
+	unlock, err := s.prof.TabLock(s.ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	p, err := s.b.Page(proto.TargetCreateTarget{URL: url, NewWindow: window, Background: true})
+	if err != nil {
+		return nil, err
+	}
+	s.claim(p.TargetID)
+	return p, s.me.Save()
 }
 
 // claim records the tab as opened by this session.

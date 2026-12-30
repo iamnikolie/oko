@@ -102,7 +102,7 @@ function (opts) {
     if (!f.title || seen.has(key)) continue;
     seen.add(key);
     results.push({
-      title: f.title, url: url, shown: f.shown, opaque: !url, ref: refOf(f.a),
+      title: f.title, url: url, href: f.a.href, shown: f.shown, opaque: !url, ref: refOf(f.a),
       snippet: f.snippet.length > opts.snippet ? f.snippet.slice(0, opts.snippet - 1) + '…' : f.snippet,
     });
   }

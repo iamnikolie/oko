@@ -107,7 +107,18 @@ func (p *Profile) launchLockPath() string { return filepath.Join(p.Dir, "launch.
 // launchLock serializes starts on the profile, so one command never takes
 // another's browser, still starting, for a stray.
 func (p *Profile) launchLock(ctx context.Context) (func(), error) {
-	f, err := os.OpenFile(p.launchLockPath(), os.O_CREATE|os.O_RDONLY, 0o600)
+	return p.fileLock(ctx, p.launchLockPath(), "is starting the browser")
+}
+
+// TabLock serializes picking and creating tabs on the profile. Without it two
+// sessions starting together both see the same blank tab as free, and one
+// finds the other's page in its tab. Hold it until the claim is saved.
+func (p *Profile) TabLock(ctx context.Context) (func(), error) {
+	return p.fileLock(ctx, filepath.Join(p.Dir, "tabs.lock"), "is opening a tab")
+}
+
+func (p *Profile) fileLock(ctx context.Context, path, doing string) (func(), error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +129,7 @@ func (p *Profile) launchLock(ctx context.Context) (func(), error) {
 		select {
 		case <-ctx.Done():
 			_ = f.Close()
-			return nil, fmt.Errorf("profile %s: another command is starting the browser: %w", p.Name, ctx.Err())
+			return nil, fmt.Errorf("profile %s: another command %s: %w", p.Name, doing, ctx.Err())
 		case <-time.After(50 * time.Millisecond):
 		}
 	}

@@ -1,0 +1,8 @@
+<!doctype html><title>Virtual list</title>
+<div id="box" style="height:300px;overflow-y:auto"><div id="pad" style="position:relative;height:6000px"></div></div>
+<script>
+// Only the rows on screen exist, as in a virtualized list of 100.
+const draw = () => { const from = Math.floor(box.scrollTop / 60); pad.innerHTML = '';
+  for (let i = from; i < Math.min(100, from + 6); i++) { const d = document.createElement('article'); d.style.cssText = 'position:absolute;height:60px;top:' + i * 60 + 'px'; d.innerHTML = '<h4>Row number ' + i + '</h4>'; pad.append(d); } };
+box.onscroll = draw; draw();
+</script>

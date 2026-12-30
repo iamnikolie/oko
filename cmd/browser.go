@@ -368,7 +368,7 @@ var openCmd = &cobra.Command{
 				s.claim(p.TargetID)
 				s.setCurrent(p.TargetID)
 			} else if openNew {
-				p, err = s.b.Page(proto.TargetCreateTarget{URL: "about:blank", NewWindow: true, Background: true})
+				p, err = s.newPage("about:blank", true)
 				if err != nil {
 					return err
 				}
@@ -380,11 +380,12 @@ var openCmd = &cobra.Command{
 					return err
 				}
 			}
-			if err := p.Navigate(url); err != nil {
+			if err := load(p, func() error { return p.Navigate(url) }); err != nil {
 				return fmt.Errorf("navigate: %w%s", err, proxyHint(s.prof, url, err))
 			}
-			_ = p.Timeout(timeout - time.Second).WaitLoad()
-			settle(p)
+			if err := s.waitReady(p); err != nil {
+				return err
+			}
 			if openSnap {
 				return snapshot(p, snapOpts{max: snapMax})
 			}
@@ -426,11 +427,9 @@ func historyCmd(use, short string, fn func(p *rod.Page) error) *cobra.Command {
 				}
 				// Chrome answers history navigation with "Inspected target
 				// navigated or closed" once the navigation has happened.
-				if err := fn(p); err != nil && !strings.Contains(err.Error(), "navigated or closed") {
+				if err := load(p, func() error { return fn(p) }); err != nil {
 					return err
 				}
-				_ = p.Timeout(timeout - time.Second).WaitLoad()
-				settle(p)
 				return printPageLine(p)
 			})
 		},

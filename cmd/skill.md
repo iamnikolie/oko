@@ -40,12 +40,14 @@ oko search -e bing "quiet split keyboard" --page 2   # google | bing | ddg | bra
 oko click e3                             # open a result (add --js if a consent dialog covers the page)
 oko read                                 # then read it
 oko back                                 # to the results; refs are new: search again or snap
+oko search "…" --read 3                  # research in one call: results plus the start of the first 3 pages
+oko search -e google,bing "…"            # ask both, merge: pages several engines agree on come first
 ```
 
 Prints organic results only: title, address, snippet, ref. bing and ddg give full
 addresses, so `oko open <address>` works; google and brave mostly hide them
 (`address hidden`), so click the ref. `--max N` (10), `--json`, `--new` for
-a separate window. Compare engines by running `search -e` for each.
+a separate window, `--read-max` characters per page read (3000).
 
 When a page is a human check instead of content, `open` and `read` print
 `blocked: …` and `search` tries the next engine. Do not try to get past it: ask
@@ -54,7 +56,14 @@ person's pace; bursts of queries are what triggers these checks.
 
 ## Reading
 
-Which one: **understand** a page → `read`; **act** on it → `snap` (refs);
+**Do not `sleep`.** `open`, `back` and `reload` return once the page has loaded, its
+fetches have answered and the DOM is quiet; actions wait for the DOM too. For
+anything later (a page that says "building…"), say what you wait for: `open`, `read`, `text`, `snap`, `shot`,
+`eval`, `html` and `extract` take `--wait <target>` and `--wait-text "…"`:
+`oko shot --wait '.chart svg'`, `oko open URL --wait-text "Total"`.
+
+Which one: **understand** a page → `read`; **lists, cards, tables** → `extract`
+(not `eval` with querySelectorAll); **act** on it → `snap` (refs);
 **see** layout/visual bugs → `shot`; exact DOM → `html`/`eval`.
 `read` is 3–4x smaller than `snap` on listing pages and ~100x smaller than HTML.
 
@@ -62,11 +71,16 @@ Which one: **understand** a page → `read`; **act** on it → `snap` (refs);
 |---|---|
 | `oko snap` | interactive elements + headings, one line each. `--text` adds the readable text, `--viewport` only on-screen, `--in <target>` one region, `--max N` (default 400), `--offset N` to continue, `--diff` for changes |
 | `oko read [target]` | **the page's substance as markdown** — start here to understand a page. Main content only (main/article/densest block; nav, header, footer, sidebars, buttons, floating layers, related-post cards dropped), headings, lists, code, tables incl. ARIA grids (rowspan expanded), field values; cards/stat tiles compacted to one line (`Orders pending · 1 \| Paid · 0`). `--full` whole page, `--links all\|none` (default: external + title-like links, tracking queries trimmed), `--rows N` per table (50), `--images`, `--max` chars (20000). No model involved |
+| `oko extract [selector]` | **repeated items as records**: finds the main list or table itself, or takes a selector of the items or their container. Fields: title, url, price, date, text; table rows use the header names. Own columns: `-f name=h3 -f link='a@href'` (selector inside the item, `@attr` for an attribute). `--scroll` goes through lazy and virtualized lists, `--match <regex>`, `--max N` (50), `--csv`, `--json`. Says so when it stopped early |
 | `oko text [target]` | raw readable text of page/element (`--max` chars, default 8000) |
 | `oko html [target]` | outerHTML (`--max` bytes) |
 | `oko shot [target]` | PNG → prints path; Read it to look. `--full` whole page, `-o file`, `--diff before.png` pixel diff % + changed bounding boxes + `.diff.png` (`--threshold 8`; refuses an `-o` that would overwrite the baseline) |
 | `oko check` | layout audit without screenshots: horizontal overflow + offenders, broken `<img>`, occluded interactive elements, clipped open dialogs (`--fail` exits non-zero on issues) |
 | `oko eval '<js>'` | expression, statements, or function (`() => …`, `async () => …`); promises awaited; DOM nodes print as HTML. `--on <target>` passes the element: `oko eval 'el => el.value' --on e7` |
+
+`read` ends with `note:` lines about what it could not show: unopened tabs,
+collapsed sections, a scrolling list, a page still loading. Act on them before
+concluding that something is not on the page.
 
 When a modal dialog (aria-modal / `<dialog>` opened as modal) is open, `snap`
 shows only the dialog and says so. Refs are numbered per tab and never reused,

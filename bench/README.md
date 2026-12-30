@@ -76,3 +76,29 @@ pending event support recovery in between. `TestQAInterrupt` kills the CLI
 after a real loopback POST. The three-case journal recovered in 13 ms on one
 macOS run and 5 ms in a Linux container, with exactly one POST. Re-run
 `go test -v ./e2e -run '^TestQAInterrupt$' -count=1` to measure locally.
+
+## Agent tasks
+
+`bench/agent.py` gives a small model 20 browser tasks on a local site (facts,
+late data, virtualized lists, tables, forms, a results page, a human check) and
+checks the answer and what the server received. It compares oko binaries, each
+with its own `oko skill` text. It needs a logged-in `claude` and spends usage.
+
+```sh
+CLAUDE_CONFIG_DIR=~/.claude-bench python3 bench/agent.py --arm old=/tmp/oko-old --arm new=./oko --runs 3
+```
+
+30 December 2026, Haiku 5.5, three runs per task, `607dd56` against the version
+with `search`, `extract`, `--wait` and the notes in `read`:
+
+| | Before | After |
+|---|---:|---:|
+| Passed | 58/60 | 60/60 |
+| Shell calls | 159 | 142 |
+| `sleep` | 8 | 0 |
+| `eval` | 9 | 3 |
+| Tokens, million | 4.29 | 4.24 |
+
+The tasks were also used to find what to fix, so read this as "nothing got
+worse and the known misses are gone", not as a measured gain on new tasks. The
+first round, before the notes in `read`, was 37/40 against 37/40.

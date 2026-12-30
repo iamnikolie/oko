@@ -1,4 +1,4 @@
-.PHONY: build install uninstall test vet fmt lint clean e2e skill
+.PHONY: serp build install uninstall test vet fmt lint clean e2e skill
 
 BIN := oko
 PREFIX ?= $(HOME)/.local
@@ -58,3 +58,7 @@ e2e:
 .PHONY: qa-agent
 qa-agent:
 	sh examples/qa/install.sh
+
+# Live check: does 'oko search' still read every engine's results page?
+serp: build
+	python3 bench/serp.py

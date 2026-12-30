@@ -6,6 +6,7 @@ import (
 	"fmt"
 	neturl "net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,12 @@ type searchResult struct {
 	Snippet string `json:"snippet,omitempty"`
 	Ref     string `json:"ref"`
 	Opaque  bool   `json:"opaque,omitempty"`
+	// Href is the link as the engine wrote it; it leads to the site even
+	// when the engine hides the address.
+	Href    string      `json:"href,omitempty"`
+	Engines []string    `json:"engines,omitempty"`
+	Page    *readResult `json:"page,omitempty"`
+	Failed  string      `json:"failed,omitempty"`
 }
 
 type searchPage struct {
@@ -42,6 +49,8 @@ var (
 	searchPageNo  int
 	searchSnippet int
 	searchNew     bool
+	searchRead    int
+	searchReadMax int
 )
 
 // searchURL is the address of results page n (from 1) for query q.
@@ -108,11 +117,9 @@ func (s *session) readResults(p *rod.Page, engine string) (*searchPage, error) {
 // searchOn opens engine's results in p and waits for them to render. The
 // reason is set when the engine asks for a human check instead.
 func (s *session) searchOn(p *rod.Page, engine, url string) (r *searchPage, blocked string, err error) {
-	if err := p.Navigate(url); err != nil {
+	if err := load(p, func() error { return p.Navigate(url) }); err != nil {
 		return nil, "", fmt.Errorf("navigate: %w%s", err, proxyHint(s.prof, url, err))
 	}
-	_ = p.Timeout(timeout / 2).WaitLoad()
-	settle(p)
 	// Results may arrive after load (DuckDuckGo renders them by script).
 	for end := time.Now().Add(min(5*time.Second, timeout/4)); ; {
 		if blocked = blockedReason(p); blocked != "" {
@@ -133,19 +140,30 @@ var searchCmd = &cobra.Command{
 		"the site's address. Each result has a ref: 'oko click e3' opens it and\n" +
 		"'oko back' returns to the results.\n\n" +
 		"Without -e it uses google and moves on to bing, then ddg, when an engine asks\n" +
-		"for a human check or shows no results. oko never solves such checks.",
+		"for a human check or shows no results. oko never solves such checks.\n\n" +
+		"-e google,bing asks each engine in turn and merges the results, pages found by\n" +
+		"several first. --read 3 also opens the first three results one by one in a\n" +
+		"separate tab and prints the start of each page.",
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		q := strings.TrimSpace(strings.Join(args, " "))
 		if q == "" {
 			return errors.New("empty query")
 		}
-		if searchMax < 1 || searchPageNo < 1 || searchSnippet < 1 {
-			return errors.New("--max, --page and --snippet must be 1 or more")
+		if searchMax < 1 || searchPageNo < 1 || searchSnippet < 1 || searchReadMax < 1 {
+			return errors.New("--max, --page, --snippet and --read-max must be 1 or more")
+		}
+		if searchRead < 0 || searchRead > 10 {
+			return errors.New("--read takes 0 to 10 results")
 		}
 		engines := searchFallback
 		if searchEngine != "" {
-			engines = []string{searchEngine}
+			engines = nil
+			for _, e := range strings.Split(searchEngine, ",") {
+				if e = strings.TrimSpace(e); e != "" && !slices.Contains(engines, e) {
+					engines = append(engines, e)
+				}
+			}
 		} else if searchPageNo > 1 {
 			// Page 2 only means something on the engine that gave page 1.
 			return errors.New("--page needs -e: name the engine whose results you are paging through")
@@ -158,12 +176,22 @@ var searchCmd = &cobra.Command{
 			}
 			urls[i] = u
 		}
+		merge := searchEngine != "" && len(engines) > 1
+		if !cmd.Flag("timeout").Changed {
+			// Every further engine and page read is one more page load.
+			timeout += time.Duration(searchRead) * 12 * time.Second
+			if merge {
+				timeout += time.Duration(len(engines)-1) * 12 * time.Second
+			}
+		}
 		return run(func(s *session) error {
 			p, err := s.searchTab()
 			if err != nil {
 				return err
 			}
 			var why []string
+			var got []*searchPage
+			var from []string
 			for i, e := range engines {
 				r, blocked, err := s.searchOn(p, e, urls[i])
 				switch {
@@ -174,14 +202,29 @@ var searchCmd = &cobra.Command{
 				case len(r.Results) == 0:
 					why = append(why, e+": no results found on the page (nothing matched, or its layout changed; 'oko read' shows it)")
 				default:
-					for _, w := range why {
-						fmt.Fprintln(stderr, "oko: skipped "+w)
-					}
-					return printSearch(p, e, q, r)
+					got, from = append(got, r), append(from, e)
 				}
-				if s.ctx.Err() != nil {
+				if s.ctx.Err() != nil || len(got) > 0 && !merge {
 					break
 				}
+				if i < len(engines)-1 {
+					pause(400*time.Millisecond, 1200*time.Millisecond)
+				}
+			}
+			if len(got) > 0 {
+				for _, w := range why {
+					fmt.Fprintln(stderr, "oko: skipped "+w)
+				}
+				r := got[0]
+				if merge {
+					r = mergeResults(got, from, searchMax)
+				}
+				if searchRead > 0 {
+					if err := s.readTop(r.Results[:min(searchRead, len(r.Results))]); err != nil {
+						return err
+					}
+				}
+				return printSearch(p, strings.Join(from, "+"), q, r, merge)
 			}
 			msg := "no search results: " + strings.Join(why, "; ")
 			if strings.Contains(msg, "asks to confirm") || strings.Contains(msg, "captcha") || strings.Contains(msg, "Cloudflare") {
@@ -197,7 +240,7 @@ func (s *session) searchTab() (*rod.Page, error) {
 		s.strict = true
 		return s.page()
 	}
-	p, err := s.b.Page(proto.TargetCreateTarget{URL: "about:blank", NewWindow: true, Background: true})
+	p, err := s.newPage("about:blank", true)
 	if err != nil {
 		return nil, err
 	}
@@ -206,8 +249,151 @@ func (s *session) searchTab() (*rod.Page, error) {
 	return p, nil
 }
 
-func printSearch(p *rod.Page, engine, q string, r *searchPage) error {
+// mergeKey names the page a result is about. Engines that hide the address
+// still show the host and the title, so those stand in for it.
+func mergeKey(r searchResult) (byURL, byTitle string) {
+	addr := r.URL
+	if addr == "" {
+		addr = strings.ReplaceAll(strings.Split(r.Shown, " ")[0], "›", "")
+	}
+	host := ""
+	if u, err := neturl.Parse(addr); err == nil {
+		host = strings.TrimPrefix(u.Hostname(), "www.")
+		if r.URL != "" {
+			byURL = host + strings.TrimSuffix(u.EscapedPath(), "/") + "?" + u.RawQuery
+		}
+	}
+	t := []rune(strings.ToLower(strings.TrimRight(r.Title, " .…")))
+	// Engines cut titles and add " - Site" at different points.
+	return byURL, host + "|" + string(t[:min(len(t), 30)])
+}
+
+// mergeResults interleaves the engines' results by rank, joins the ones about
+// the same page, and puts pages more engines agree on first.
+func mergeResults(pages []*searchPage, engines []string, limit int) *searchPage {
+	out := &searchPage{}
+	at := map[string]int{}
+	for _, p := range pages {
+		out.Ads += p.Ads
+		out.Consent = out.Consent || p.Consent
+	}
+	for rank := 0; rank < searchMax; rank++ {
+		for i, p := range pages {
+			if rank >= len(p.Results) {
+				continue
+			}
+			r := p.Results[rank]
+			r.Ref = "" // the tab has moved on to another engine
+			byURL, byTitle := mergeKey(r)
+			j, ok := at[byURL]
+			if !ok || byURL == "" {
+				j, ok = at[byTitle]
+				// Two known, different addresses are two pages.
+				if ok && byURL != "" && out.Results[j].URL != "" {
+					ok = false
+				}
+			}
+			if !ok {
+				j = len(out.Results)
+				out.Results = append(out.Results, r)
+			} else if out.Results[j].URL == "" && r.URL != "" {
+				out.Results[j].URL, out.Results[j].Opaque = r.URL, false
+			}
+			if !slices.Contains(out.Results[j].Engines, engines[i]) {
+				out.Results[j].Engines = append(out.Results[j].Engines, engines[i])
+			}
+			if byURL != "" {
+				at[byURL] = j
+			}
+			if _, taken := at[byTitle]; !taken {
+				at[byTitle] = j
+			}
+		}
+	}
+	slices.SortStableFunc(out.Results, func(a, b searchResult) int { return len(b.Engines) - len(a.Engines) })
+	out.Results = out.Results[:min(limit, len(out.Results))]
+	return out
+}
+
+// readTop opens the results one by one in a tab of its own, at a reader's
+// pace, and keeps the start of each page. A page that fails is reported on
+// its result; the others are still read.
+func (s *session) readTop(rs []searchResult) error {
+	was := s.me.Tab
+	p, err := s.newPage("about:blank", true)
+	if err != nil {
+		return err
+	}
+	s.claim(p.TargetID)
+	s.watchDialogs(p)
+	defer func() {
+		_ = p.Close()
+		if was != "" {
+			s.setCurrent(proto.TargetTargetID(was))
+		}
+	}()
+	all, _ := s.ctx.Deadline()
+	for i := range rs {
+		r := &rs[i]
+		left := time.Until(all) - 2*time.Second
+		if left < 2*time.Second {
+			r.Failed = "no time left (raise --timeout)"
+			continue
+		}
+		if i > 0 {
+			pause(400*time.Millisecond, 1200*time.Millisecond)
+		}
+		addr := r.URL
+		if addr == "" {
+			addr = r.Href
+		}
+		pg, err := readAt(p.Timeout(min(left, 15*time.Second)), addr)
+		if err != nil {
+			r.Failed = err.Error()
+			continue
+		}
+		r.Page = pg
+		if r.URL == "" {
+			r.URL, r.Opaque = pg.URL, false
+		}
+	}
+	return nil
+}
+
+func readAt(p *rod.Page, addr string) (*readResult, error) {
+	if err := checkOpenURL(addr, false); err != nil {
+		return nil, err
+	}
+	if err := load(p, func() error { return p.Navigate(addr) }); err != nil {
+		return nil, err
+	}
+	if b := blockedReason(p); b != "" {
+		return nil, errors.New("blocked: " + b)
+	}
+	if r, err := p.Eval(`() => (performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0`); err == nil && r.Value.Int() >= 400 {
+		return nil, fmt.Errorf("the site answered HTTP %d", r.Value.Int())
+	}
+	raw, err := evalJSON(p, chrome.ReadJS, map[string]any{"full": false, "rows": 50, "links": "none", "images": false})
+	if err != nil {
+		return nil, err
+	}
+	var r readResult
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, err
+	}
+	if md := []rune(r.Markdown); len(md) > searchReadMax {
+		r.Markdown = string(md[:searchReadMax]) + fmt.Sprintf("\n… %d more chars", len(md)-searchReadMax)
+	}
+	return &r, nil
+}
+
+func printSearch(p *rod.Page, engine, q string, r *searchPage, merged bool) error {
 	if jsonOutput {
+		for i := range r.Results {
+			if !r.Results[i].Opaque {
+				r.Results[i].Href = ""
+			}
+		}
 		return printJSON(map[string]any{"engine": engine, "query": q, "page": searchPageNo, "tab": shortID(p.TargetID),
 			"results": r.Results, "ads_skipped": r.Ads, "consent_dialog": r.Consent})
 	}
@@ -222,13 +408,31 @@ func printSearch(p *rod.Page, engine, q string, r *searchPage) error {
 		if it.Opaque {
 			opaque = true
 			addr = it.Shown + " (address hidden)"
+			if merged {
+				addr = it.Shown + "\n   via " + it.Href
+			}
 		}
-		fmt.Fprintf(stdout, "%d. [%s] %s\n   %s\n", i+1, it.Ref, oneLine(it.Title), strings.TrimSpace(addr))
+		mark := it.Ref
+		if merged {
+			mark = strings.Join(it.Engines, "+")
+		}
+		fmt.Fprintf(stdout, "%d. [%s] %s\n   %s\n", i+1, mark, oneLine(it.Title), strings.TrimSpace(addr))
 		if it.Snippet != "" {
 			fmt.Fprintf(stdout, "   %s\n", it.Snippet)
 		}
 	}
+	for i, it := range r.Results {
+		if it.Failed != "" {
+			fmt.Fprintf(stdout, "\n=== %d. %s: not read: %s\n", i+1, oneLine(it.Title), oneLine(it.Failed))
+		} else if it.Page != nil {
+			fmt.Fprintf(stdout, "\n=== %d. %s | %s\n\n%s\n", i+1, oneLine(it.Page.Title), it.Page.URL, it.Page.Markdown)
+		}
+	}
 	fmt.Fprintln(stdout)
+	if merged {
+		fmt.Fprintln(stdout, "open one: oko open <address> (a 'via' link works too)")
+		return nil
+	}
 	click := "oko click <ref>"
 	if r.Consent {
 		click += " --js"
@@ -244,10 +448,12 @@ func printSearch(p *rod.Page, engine, q string, r *searchPage) error {
 
 func init() {
 	f := searchCmd.Flags()
-	f.StringVarP(&searchEngine, "engine", "e", "", "google, bing, ddg or brave (default: google, then bing and ddg if it is blocked)")
+	f.StringVarP(&searchEngine, "engine", "e", "", "google, bing, ddg or brave, or several: google,bing (default: google, then bing and ddg if it is blocked)")
 	f.IntVar(&searchMax, "max", 10, "result limit")
 	f.IntVar(&searchPageNo, "page", 1, "results page (needs -e)")
 	f.IntVar(&searchSnippet, "snippet", 240, "snippet length limit")
 	f.BoolVarP(&searchNew, "new", "n", false, "search in a new background window instead of your current tab")
+	f.IntVar(&searchRead, "read", 0, "also read the first N results (up to 10)")
+	f.IntVar(&searchReadMax, "read-max", 3000, "characters per page with --read")
 	rootCmd.AddCommand(searchCmd)
 }

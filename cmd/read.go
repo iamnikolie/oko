@@ -363,7 +363,7 @@ var snapCmd = &cobra.Command{
 			return fmt.Errorf("--max and --offset must be non-negative")
 		}
 		return run(func(s *session) error {
-			p, err := s.page()
+			p, err := s.readyPage()
 			if err != nil {
 				return err
 			}
@@ -380,7 +380,7 @@ var textCmd = &cobra.Command{
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return run(func(s *session) error {
-			p, err := s.page()
+			p, err := s.readyPage()
 			if err != nil {
 				return err
 			}
@@ -417,7 +417,7 @@ var htmlCmd = &cobra.Command{
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return run(func(s *session) error {
-			p, err := s.page()
+			p, err := s.readyPage()
 			if err != nil {
 				return err
 			}
@@ -468,7 +468,7 @@ var shotCmd = &cobra.Command{
 			}
 		}
 		return run(func(s *session) error {
-			p, err := s.page()
+			p, err := s.readyPage()
 			if err != nil {
 				return err
 			}
@@ -562,7 +562,7 @@ var evalCmd = &cobra.Command{
 		js := strings.TrimSpace(args[0])
 		return run(func(s *session) error {
 			s.writes = true
-			p, err := s.page()
+			p, err := s.readyPage()
 			if err != nil {
 				return err
 			}

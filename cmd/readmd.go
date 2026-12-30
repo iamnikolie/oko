@@ -19,10 +19,11 @@ var (
 )
 
 type readResult struct {
-	Title    string `json:"title"`
-	URL      string `json:"url"`
-	Source   string `json:"source"`
-	Markdown string `json:"markdown"`
+	Title    string   `json:"title"`
+	URL      string   `json:"url"`
+	Source   string   `json:"source"`
+	Markdown string   `json:"markdown"`
+	Hints    []string `json:"hints,omitempty"`
 }
 
 var readCmd = &cobra.Command{
@@ -36,7 +37,7 @@ var readCmd = &cobra.Command{
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return run(func(s *session) error {
-			p, err := s.page()
+			p, err := s.readyPage()
 			if err != nil {
 				return err
 			}
@@ -99,6 +100,12 @@ var readCmd = &cobra.Command{
 			fmt.Fprintf(stdout, "<!-- %s | %s | %s -->\n\n%s\n", r.Title, r.URL, r.Source, md)
 			if cut > 0 {
 				fmt.Fprintf(stdout, "\n… %d more chars (--max 0 for all, or 'oko read <target>' for one part)\n", cut)
+			}
+			if len(r.Hints) > 0 {
+				fmt.Fprintln(stdout)
+			}
+			for _, h := range r.Hints {
+				fmt.Fprintln(stdout, "note: "+oneLine(h))
 			}
 			return nil
 		})

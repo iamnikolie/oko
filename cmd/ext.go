@@ -127,7 +127,17 @@ func readyExtension(ctx context.Context, c *bridge.Client, p *chrome.Profile) (b
 	defer cancel()
 	st, err = c.WaitExtension(wctx)
 	if err != nil {
-		return st, errors.New("the oko extension is not connected: is Chrome running with the oko extension on? Its popup shows the link state")
+		msg := "the Chrome paired as " + p.Name + " is not connected: open that Chrome profile and click the oko icon there"
+		var live []string
+		for _, l := range st.Links {
+			if l.Connected {
+				live = append(live, "-p "+l.Name)
+			}
+		}
+		if len(live) > 0 {
+			msg += "; connected now: " + strings.Join(live, ", ")
+		}
+		return st, errors.New(msg)
 	}
 	return st, nil
 }

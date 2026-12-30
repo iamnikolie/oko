@@ -41,7 +41,8 @@ House rules:
 
 ## Releases
 
-Maintainer-only. Tag and push:
+Maintainer-only. First run `make serp`: it searches each live engine once and
+fails when a results page changed its layout. Then tag and push:
 
 ```bash
 git tag -a v1.2.3 -m "v1.2.3"

@@ -422,5 +422,29 @@ function (opts) {
   // Drop immediately repeated lines (responsive duplicates, "Read more" twins).
   const lines = md.split('\n');
   md = lines.filter((l, i) => !(l && i > 0 && l === lines[i - 1])).join('\n');
-  return { title: doc.title, url: location.href, source, markdown: md };
+  return { title: doc.title, url: location.href, source, markdown: md, hints: this_el ? [] : hints() };
+
+  // What the page holds that this text does not, so its absence is not read
+  // as "not there": other tabs, lists that scroll, data still on its way.
+  function hints() {
+    const out = [];
+    const shown = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
+    const label = (e) => ws(e.innerText || e.getAttribute('aria-label') || '').trim().slice(0, 30);
+    const tabs = [...doc.querySelectorAll('[role=tab]:not([aria-selected=true])')].filter(shown).map(label).filter(Boolean);
+    if (tabs.length) out.push('tabs whose content is not shown here: ' + tabs.slice(0, 8).join(', ') + (tabs.length > 8 ? ', …' : '') + " (oko click 'text=" + tabs[0] + "')");
+    const closed = [...doc.querySelectorAll('details:not([open]) > summary, [aria-expanded=false][aria-controls]:not([role=combobox]):not([aria-haspopup])')].filter((e) => shown(e) && root.contains(e)).map(label).filter(Boolean);
+    if (closed.length) out.push('collapsed sections: ' + closed.slice(0, 6).join(', ') + (closed.length > 6 ? ', …' : ''));
+    for (const e of doc.querySelectorAll('body *')) {
+      if (e.scrollHeight < 3 * e.clientHeight || e.clientHeight < 80 || e.clientWidth < 150 || /^(TEXTAREA|SELECT|PRE|CODE)$/.test(e.tagName)) continue;
+      if (!/auto|scroll/.test(getComputedStyle(e).overflowY) || !shown(e) || e.closest(CHROME)) continue;
+      out.push('a scrolling area is about ' + Math.round(e.scrollHeight / e.clientHeight) + ' screens long and may load only what is on screen (oko extract --scroll)');
+      break;
+    }
+    const body = ws(doc.body && doc.body.innerText).trim();
+    const busy = [...doc.querySelectorAll('[aria-busy=true], [role=progressbar]')].some(shown);
+    if (busy || (body.length < 600 && /(loading|please wait|building|processing|generating|загрузка|завантаження|ładowanie)[^.!?]{0,40}(…|\.\.\.|$)/i.test(body))) {
+      out.push('the page may still be loading: read it again with --wait-text or --wait for what should appear');
+    }
+    return out;
+  }
 }

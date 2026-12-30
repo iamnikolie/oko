@@ -25,7 +25,7 @@ const ResolveRefJS = `function (ref) {
 const FindTextJS = `function (needle) {
   const want = needle.replace(/\s+/g, ' ').trim().toLowerCase();
   const sel = 'a,button,input,select,textarea,summary,label,[role],[tabindex],[onclick],h1,h2,h3,h4,h5,h6,li,td,th,p,span,div';
-  let best = null, bestScore = -1;
+  let best = null, bestScore = -Infinity;
   const modal = [...document.querySelectorAll('dialog:modal,[aria-modal=true]')].filter(el=>el.getClientRects().length && getComputedStyle(el).visibility!=='hidden').pop();
   for (const el of (modal || document).querySelectorAll(sel)) {
     const r = el.getBoundingClientRect();
@@ -117,3 +117,6 @@ var SearchJS string
 
 //go:embed blocked.js
 var BlockedJS string
+
+//go:embed extract.js
+var ExtractJS string

@@ -141,7 +141,7 @@ var reviveCmd = &cobra.Command{
 				return err
 			}
 			// Target-level calls work even when the renderer is gone.
-			np, err := s.b.Page(proto.TargetCreateTarget{URL: t.URL, NewWindow: s.newTargetWindow(), Background: true})
+			np, err := s.newPage(t.URL, s.newTargetWindow())
 			if err != nil {
 				return err
 			}
