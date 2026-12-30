@@ -99,6 +99,23 @@ func TestReadCollapsedSections(t *testing.T) {
 	oko(t, "close")
 }
 
+func TestReadFindsTheArticle(t *testing.T) {
+	t.Setenv("OKO_SESSION", "newsletter")
+	oko(t, "open", base+"/newsletter.html")
+	r := oko(t, "read")
+	must(t, r, "# Scaling notes", "must survive its class name", "A reader comment.")
+	mustNot(t, r, "mailing list")
+	oko(t, "open", base+"/behind-dialog.html")
+	r = oko(t, "read")
+	must(t, r, "Phone 22 694 74 74.")
+	mustNot(t, r, "Decorative", "cookies")
+	oko(t, "open", base+"/beside-main.html")
+	r = oko(t, "read")
+	must(t, r, "# Real story", "outside the main element")
+	mustNot(t, r, "Join our list")
+	oko(t, "close")
+}
+
 func TestReadFollow(t *testing.T) {
 	t.Setenv("OKO_SESSION", "follow")
 	oko(t, "open", base+"/article.html")

@@ -74,7 +74,10 @@ function (opts) {
   function hidden(el, st) {
     // Inside a collapsed section visibility is inherited from the section.
     if (opening && st.visibility === 'hidden') st = { display: st.display, visibility: 'visible', position: st.position, clip: st.clip };
-    if (el.hidden || el.getAttribute('aria-hidden') === 'true' || el.inert) return true;
+    if (el.hidden) return true;
+    // An open cookie or sign-up dialog marks the whole page behind it inert;
+    // the page is still there to read.
+    if ((el.getAttribute('aria-hidden') === 'true' || el.inert) && !el.matches('main, [role=main], article, body') && !el.querySelector('main, [role=main], article, h1')) return true;
     if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return true;
     const cls = typeof el.className === 'string' ? el.className : '';
     if (/\b(sr-only|visually-hidden|screen-reader-text)\b/.test(cls)) return true;
@@ -90,8 +93,15 @@ function (opts) {
     // Floating layers: cookie banners, chat bubbles, toasts, devtools.
     if (st.position === 'fixed') return true;
     const name = (typeof el.className === 'string' ? el.className : '') + ' ' + (el.id || '');
-    if (BOILER.test(name)) return true;
-    return false;
+    return BOILER.test(name) && !holdsArticle(el);
+  }
+  // A class name alone does not make a block boilerplate: Substack's article
+  // is "newsletter-post". A block with the article or most of the text stays.
+  function holdsArticle(el) {
+    const n = textLen(el);
+    if (n < 600) return false;
+    if (el.matches('article, main, [role=main]') || el.querySelector('h1')) return true;
+    return n > 0.5 * textLen(root);
   }
   const BOILER = /(^|[\s_-])(related|recommend(ed|ations)?|share|sharing|social|newsletter|subscribe|promo|advert|ads|sponsor(ed)?|breadcrumbs?|cookie|consent|editsection)([\s_-]|$)/i;
 
@@ -118,6 +128,10 @@ function (opts) {
     const mains = [...doc.querySelectorAll('main, [role=main]')].filter(vis);
     if (mains.length) {
       mains.sort((a, b) => textLen(b) - textLen(a));
+      // Some pages put a form or a banner in <main> and the article beside it.
+      const beside = [...doc.querySelectorAll('article')].filter((a) => vis(a) && !mains.some((m) => m.contains(a) || a.contains(m)))
+        .sort((a, b) => textLen(b) - textLen(a))[0];
+      if (beside && textLen(beside) > 1500 && textLen(beside) > textLen(mains[0])) return [beside, 'article'];
       return [mains[0], 'main'];
     }
     const bodyLen = textLen(doc.body) || 1;
