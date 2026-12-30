@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oko desk</title>
+<style nonce="{{nonce}}">
+:root{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--ink:#1d2329;--soft:#5b6670;--line:#dcdfe1;--go:#17594a;--go-ink:#fff;--wait:#8a4b00;--wait-bg:#fff1dc}
+@media (prefers-color-scheme:dark){:root{--bg:#14181b;--card:#1d2226;--ink:#e9ecee;--soft:#a2adb5;--line:#333b41;--go:#8fd9c2;--go-ink:#10231d;--wait:#ffcf8a;--wait-bg:#3a2a12}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:40px 20px 64px}
+h1{font-size:24px;line-height:1.25;margin:0 0 24px;font-weight:650}
+ul{list-style:none;margin:0;padding:0}
+#list li{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 20px;margin-bottom:12px}
+h2{font-size:17px;line-height:1.35;margin:0;font-weight:650;overflow-wrap:anywhere}
+p{margin:4px 0 0;overflow-wrap:anywhere}
+.meta,.empty,#never{color:var(--soft);font-size:14px}
+.waits{display:inline-block;color:var(--wait);background:var(--wait-bg);border-radius:6px;padding:2px 8px;font-size:14px;margin-bottom:8px}
+.note{color:var(--wait);font-size:14px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+button{font:inherit;font-size:15px;min-height:40px;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--soft)}
+button.go{background:var(--go);border-color:var(--go);color:var(--go-ink);font-weight:600}
+button:disabled{opacity:.6;cursor:default}
+button:focus-visible{outline:3px solid var(--go);outline-offset:2px}
+#never{margin-top:32px}#never li{display:flex;align-items:center;gap:12px;margin-top:6px}
+</style></head>
+<body><main><h1 id="head" role="status"></h1><ul id="list"></ul><section id="never" hidden><span id="neverhead"></span><ul id="sites"></ul></section></main>
+<script nonce="{{nonce}}">
+'use strict';
+const ru = (navigator.languages || []).some(l => /^(ru|uk)/.test(l));
+const T = ru ? {
+  none: 'Ничего не ждёт', head: n => 'Ждёт тебя: ' + n, open: 'Открыть', showing: 'Открыто в окне oko', skip: 'Пропустить', never: 'Больше не ходить',
+  done: 'Готово', waits: 'Агент стоит и ждёт', neverhead: 'Сюда агенты не ходят', allow: 'Разрешить', profile: 'профиль ', times: n => 'встретилось ' + n + '×',
+  ago: s => s < 60 ? 'только что' : s < 3600 ? Math.round(s / 60) + ' мин назад' : Math.round(s / 3600) + ' ч назад',
+  gone: 'Панель остановлена. Запусти «oko desk» ещё раз.', robot: 'Просит подтвердить, что ты не робот',
+} : {
+  none: 'Nothing waits for you', head: n => 'Waiting for you: ' + n, open: 'Open', showing: 'Open in the oko window', skip: 'Skip', never: 'Never use this site',
+  done: 'Done', waits: 'An agent stands still for this', neverhead: 'Agents stay away from', allow: 'Allow', profile: 'profile ', times: n => 'met ' + n + '×',
+  ago: s => s < 60 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago',
+  gone: 'The desk has stopped. Run "oko desk" again.', robot: 'Asks to confirm you are not a robot',
+};
+document.documentElement.lang = ru ? 'ru' : 'en';
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+let last = '';
+async function act(body, b) {
+  if (b) b.disabled = true;
+  const r = await fetch('/act', { method: 'POST', body: JSON.stringify(body) }).catch(() => null);
+  if (r && !r.ok) $('head').textContent = await r.text();
+  last = ''; await load();
+}
+function button(text, cls, body) { const b = el('button', cls, text); b.addEventListener('click', () => act(body, b)); return b; }
+function card(p) {
+  const li = el('li');
+  if (p.waits) li.append(el('span', 'waits', T.waits));
+  li.append(el('h2', '', p.kind === 'check' ? p.site : p.reason));
+  li.append(el('p', '', p.kind === 'check' ? T.robot : p.site));
+  li.append(el('p', 'meta', [T.ago(p.age), p.count > 1 && T.times(p.count), p.profile !== 'default' && T.profile + p.profile].filter(Boolean).join(' · ')));
+  if (p.note) li.append(el('p', 'note', p.note));
+  const row = el('div', 'row');
+  const o = button(p.showing ? T.showing : T.open, 'go', { id: p.id, do: 'show' });
+  o.disabled = p.showing; row.append(o);
+  if (p.kind === 'ask') for (const a of p.options && p.options.length ? p.options : ['']) row.append(button(a || T.done, '', { id: p.id, do: 'done', answer: a }));
+  row.append(button(T.skip, '', { id: p.id, do: 'skip' }));
+  if (p.site) row.append(button(T.never, '', { id: p.id, do: 'never' }));
+  li.append(row); return li;
+}
+async function load() {
+  const r = await fetch('/list').catch(() => null);
+  if (!r || !r.ok) { last = ''; $('head').textContent = T.gone; $('list').replaceChildren(); return; }
+  const d = await r.json(), now = JSON.stringify(d, (k, v) => k === 'age' ? T.ago(v) : k === 'waiting' ? undefined : v);
+  if (now === last) return;
+  last = now;
+  const n = d.problems.length;
+  $('head').textContent = n ? T.head(n) : T.none;
+  document.title = (n ? '(' + n + ') ' : '') + 'oko desk';
+  $('list').replaceChildren(...d.problems.map(card));
+  $('never').hidden = !d.never.length; $('neverhead').textContent = T.neverhead;
+  $('sites').replaceChildren(...d.never.map(s => { const li = el('li', '', s); li.append(button(T.allow, '', { do: 'allow', site: s })); return li; }));
+}
+load(); setInterval(load, 2000);
+</script></body></html>

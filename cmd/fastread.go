@@ -190,6 +190,7 @@ func (s *session) readURLs(urls []string, live bool, links string) ([]urlRead, e
 	var todo []int
 	for i, u := range urls {
 		out[i].Asked = u
+		out[i].Failed = deskSays("", u, false)
 	}
 	var paper, net *rod.Page
 	if !live {
@@ -209,13 +210,18 @@ func (s *session) readURLs(urls []string, live bool, links string) ([]urlRead, e
 	}
 	if live {
 		for i := range urls {
-			todo = append(todo, i)
+			if out[i].Failed == "" {
+				todo = append(todo, i)
+			}
 		}
 	} else {
 		var wg sync.WaitGroup
 		var mu sync.Mutex // one page on the paper at a time
 		slots := make(chan struct{}, fastLoads)
 		for i, u := range urls {
+			if out[i].Failed != "" {
+				continue
+			}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()

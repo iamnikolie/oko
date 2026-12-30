@@ -106,6 +106,7 @@ func finishOn(p *chrome.Profile, key string) string {
 		}
 	}
 	clearSessionMocks(p, key)
+	deskForget(key)
 	me.Drop()
 	release()
 	what := fmt.Sprintf("closed %d tab(s)", closed)

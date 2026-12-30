@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	neturl "net/url"
 	"os"
@@ -357,6 +358,9 @@ var openCmd = &cobra.Command{
 				return err
 			}
 		}
+		if why := deskSays("", url, false); why != "" {
+			return errors.New(why)
+		}
 		return run(func(s *session) error {
 			var p *rod.Page
 			var err error
@@ -389,17 +393,22 @@ var openCmd = &cobra.Command{
 			if openSnap {
 				return snapshot(p, snapOpts{max: snapMax})
 			}
-			return printPageLine(p)
+			return s.printPageLine(p)
 		})
 	},
 }
 
-func printPageLine(p *rod.Page) error {
+func (s *session) printPageLine(p *rod.Page) error {
 	info, err := p.Info()
 	if err != nil {
 		return err
 	}
-	blocked := blockedReason(p)
+	blocked, help := blockedReason(p), ""
+	if blocked != "" {
+		help = s.noteBlocked(info.URL, blocked, string(p.TargetID))
+	} else {
+		s.noteClear(info.URL)
+	}
 	if jsonOutput {
 		m := map[string]string{"tab": shortID(p.TargetID), "title": info.Title, "url": info.URL}
 		if blocked != "" {
@@ -409,7 +418,7 @@ func printPageLine(p *rod.Page) error {
 	}
 	fmt.Fprintf(stdout, "%s  %s\n%s\n", shortID(p.TargetID), info.Title, info.URL)
 	if blocked != "" {
-		fmt.Fprintf(stdout, "blocked: %s. %s\n", blocked, blockedHelp)
+		fmt.Fprintf(stdout, "blocked: %s. %s\n", blocked, help)
 	}
 	return nil
 }
@@ -430,7 +439,7 @@ func historyCmd(use, short string, fn func(p *rod.Page) error) *cobra.Command {
 				if err := load(p, func() error { return fn(p) }); err != nil {
 					return err
 				}
-				return printPageLine(p)
+				return s.printPageLine(p)
 			})
 		},
 	}

@@ -43,7 +43,8 @@ oko back                                 # to the results; refs are new: search 
 oko search "…" --read 3                  # research in one call: results plus the start of the first 3 pages
 oko read --follow e2 e5                  # then read the results you pick: one call, your tab keeps the results
 oko read https://a… https://b…           # pages you know the address of: all at once, seconds for ten
-oko search -e google,bing "…"            # ask both, merge: pages several engines agree on come first
+oko search -e google,bing "…"            # both at the same time, merged; -e all adds brave and ddg
+oko search "…" --also "other words"      # a second phrasing in the same call (up to 3), all engines
 ```
 
 Prints organic results only: title, address, snippet, ref. bing and ddg give full
@@ -52,8 +53,20 @@ addresses, so `oko open <address>` works; google and brave mostly hide them
 a separate window, `--read-max` characters per page read (3000).
 
 When a page is a human check instead of content, `open` and `read` print
-`blocked: …` and `search` tries the next engine. Do not try to get past it: ask
-the user to solve it in the window, or use another source. Search at a
+`blocked: …` and `search` goes on with the other engines. Never try to get past
+it. oko puts it on the user's desk (`oko desk`, one local page) by itself; go on
+with another source. Only when nothing else will do, wait for them:
+
+```bash
+oko desk ls                              # what waits for the user
+oko desk wait 3fa91c                     # until they passed it (10m, or --timeout); sends one notification
+oko desk ask "Sign in to example.com: prices show only to members"   # your current tab needs them
+oko desk ask "Which account?" --option Work --option Home            # then: oko desk wait <id>
+```
+
+`wait` failing means they skipped it or did not come: finish without that site
+and say so. "the user told agents not to use …" is final. Never ask for a
+password or a code: they type those on the site. Search at a
 person's pace; bursts of queries are what triggers these checks.
 
 ## Reading

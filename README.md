@@ -162,6 +162,19 @@ See [the CLI reference](cmd/skill.md#batch) for the complete input format,
 recovery and replay rules. [Local measurements](bench/README.md) include
 latency and output token counts.
 
+## The desk: what needs a person
+
+oko never passes a human check. It writes the check down and lets the agent go
+on elsewhere. `oko desk` opens one local page with everything that waits for
+you: checks oko met, and sign-ins or choices agents asked for with
+`oko desk ask`. Open shows the page in the oko window; once a check is passed,
+oko sees it and takes the line away. "Never use this site" keeps `open`,
+`read` and `search` off it until you allow it again. An agent that cannot go on
+without you runs `oko desk wait`, which sends one notification.
+
+The page is served on 127.0.0.1 only to the browser `oko desk` opened, and
+stops half an hour after the last look. Its list is in `~/.oko/desk`.
+
 ## Your own Chrome (extension)
 
 Since Chrome 136 the everyday Chrome profile cannot be started with a debugging

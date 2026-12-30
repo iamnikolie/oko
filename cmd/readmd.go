@@ -148,7 +148,7 @@ var readCmd = &cobra.Command{
 				}
 			}
 			if b := blockedReason(p); b != "" && len(args) == 0 {
-				fmt.Fprintf(stderr, "oko: blocked: %s. %s\n", b, blockedHelp)
+				fmt.Fprintf(stderr, "oko: blocked: %s. %s\n", b, s.noteBlocked(r.URL, b, string(p.TargetID)))
 			}
 			cut := 0
 			if readMax > 0 && len([]rune(md)) > readMax {

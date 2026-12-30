@@ -42,6 +42,23 @@ func TestSearch(t *testing.T) {
 	oko(t, "close")
 }
 
+func TestSearchSeveralWays(t *testing.T) {
+	t.Setenv("OKO_SEARCH_TEST_BASE", base)
+	t.Setenv("OKO_SESSION", "ways")
+	oko(t, "open", base+"/article.html")
+	// brave asks for a human check; the others still answer.
+	r := oko(t, "search", "quiet keyboard", "--also", "split keyboard", "--timeout", "40")
+	must(t, r, `google+bing+ddg: "quiet keyboard | split keyboard"`, "skipped brave", "Decoded result", "Late result")
+	if n := strings.Count(r, "Decoded result"); n != 1 {
+		t.Fatalf("one page listed %d times:\n%s", n, r)
+	}
+	if tabs := oko(t, "tabs"); strings.Count(tabs, "  you  ") != 1 || !strings.Contains(tabs, "article.html") {
+		t.Fatalf("tabs after a merged search:\n%s", tabs)
+	}
+	must(t, oko(t, "!", "search", "x", "--also", "a", "--also", "b", "--also", "c", "--also", "d"), "up to 3")
+	oko(t, "close")
+}
+
 func TestSearchFallsBack(t *testing.T) {
 	// google's page has no results there, so bing answers.
 	srv := serve("localhost", redirectSerp(base))
