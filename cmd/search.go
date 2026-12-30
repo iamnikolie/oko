@@ -315,10 +315,18 @@ func mergeResults(pages []*searchPage, engines []string, limit int) *searchPage 
 	return out
 }
 
-// readTop opens the results one by one in a tab of its own, at a reader's
+func unread(r searchResult) bool { return r.Page == nil && r.Failed == "" }
+
+// readTop reads the results: known addresses the quick way, then the rest one by one in a tab of its own, at a reader's
 // pace, and keeps the start of each page. A page that fails is reported on
 // its result; the others are still read.
 func (s *session) readTop(rs []searchResult, limit int) error {
+	if err := s.readKnown(rs, limit); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(rs, unread) {
+		return nil
+	}
 	was := s.me.Tab
 	p, err := s.newPage("about:blank", true)
 	if err != nil {
@@ -335,6 +343,9 @@ func (s *session) readTop(rs []searchResult, limit int) error {
 	all, _ := s.ctx.Deadline()
 	for i := range rs {
 		r := &rs[i]
+		if !unread(*r) {
+			continue
+		}
 		left := time.Until(all) - 2*time.Second
 		if left < 2*time.Second {
 			r.Failed = "no time left (raise --timeout)"
@@ -347,7 +358,7 @@ func (s *session) readTop(rs []searchResult, limit int) error {
 		if addr == "" {
 			addr = r.Href
 		}
-		pg, err := readAt(p.Timeout(min(left, 15*time.Second)), addr, limit)
+		pg, err := readAt(p.Timeout(min(left, 15*time.Second)), addr, limit, "none")
 		if err != nil {
 			r.Failed = err.Error()
 			continue
@@ -360,7 +371,7 @@ func (s *session) readTop(rs []searchResult, limit int) error {
 	return nil
 }
 
-func readAt(p *rod.Page, addr string, limit int) (*readResult, error) {
+func readAt(p *rod.Page, addr string, limit int, links string) (*readResult, error) {
 	if err := checkOpenURL(addr, false); err != nil {
 		return nil, err
 	}
@@ -373,18 +384,22 @@ func readAt(p *rod.Page, addr string, limit int) (*readResult, error) {
 	if r, err := p.Eval(`() => (performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0`); err == nil && r.Value.Int() >= 400 {
 		return nil, fmt.Errorf("the site answered HTTP %d", r.Value.Int())
 	}
-	raw, err := evalJSON(p, chrome.ReadJS, map[string]any{"full": false, "rows": 50, "links": "none", "images": false})
+	r, err := readHere(p, links)
+	if err != nil {
+		return nil, err
+	}
+	cutPage(r, limit)
+	return r, nil
+}
+
+// readHere reads the page the tab is on.
+func readHere(p *rod.Page, links string) (*readResult, error) {
+	raw, err := evalJSON(p, chrome.ReadJS, map[string]any{"full": readFull, "rows": readRows, "links": links, "images": readImages})
 	if err != nil {
 		return nil, err
 	}
 	var r readResult
-	if err := json.Unmarshal(raw, &r); err != nil {
-		return nil, err
-	}
-	if md := []rune(r.Markdown); limit > 0 && len(md) > limit {
-		r.Markdown = string(md[:limit]) + fmt.Sprintf("\n… %d more chars", len(md)-limit)
-	}
-	return &r, nil
+	return &r, json.Unmarshal(raw, &r)
 }
 
 func printSearch(p *rod.Page, engine, q string, r *searchPage, merged bool) error {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	neturl "net/url"
 	"strings"
 	"time"
 
@@ -19,6 +20,8 @@ var (
 	readLinks  string
 	readImages bool
 	readFollow bool
+	// readBrowser reads addresses in a tab without trying the download first.
+	readBrowser bool
 )
 
 type readResult struct {
@@ -30,7 +33,7 @@ type readResult struct {
 }
 
 var readCmd = &cobra.Command{
-	Use:   "read [target] | read --follow <link>...",
+	Use:   "read [target] | read <url>... | read --follow <link>...",
 	Short: "The page's content as clean markdown: main content only, no nav/controls",
 	Long: "Finds the main content (main/article, else the densest text block) and\n" +
 		"renders it as markdown: headings, paragraphs, lists, links, code, tables\n" +
@@ -38,9 +41,24 @@ var readCmd = &cobra.Command{
 		"and hidden text are dropped. --full renders the whole page; a target renders\n" +
 		"one element. Text of collapsed sections (FAQ, accordions) is included.\n" +
 		"Deterministic, no model.\n\n" +
+		"Addresses (up to 20) are read without touching your tab, all at once: each\n" +
+		"page is downloaded through Chrome and read without running its scripts, and\n" +
+		"opened in a background tab only when its text is not all there. --browser\n" +
+		"always opens the tab (comments, live data, pages behind a login).\n\n" +
 		"--follow e2 e5 reads the pages those links lead to instead, one by one in a\n" +
 		"separate tab; your tab stays where it is. Made for search results.",
 	Args: func(cmd *cobra.Command, args []string) error {
+		if !readFollow && len(args) > 0 && isAddress(args[0]) {
+			if len(args) > 20 {
+				return errors.New("read takes up to 20 addresses at once")
+			}
+			for _, a := range args {
+				if !isAddress(a) {
+					return fmt.Errorf("%q is not an http(s) address", a)
+				}
+			}
+			return nil
+		}
 		if !readFollow {
 			return cobra.MaximumNArgs(1)(cmd, args)
 		}
@@ -64,6 +82,22 @@ var readCmd = &cobra.Command{
 				limit /= len(args) // the default is for the whole output
 			}
 			return followLinks(args, limit)
+		}
+		if len(args) > 0 && isAddress(args[0]) {
+			if readyTarget != "" || readyText != "" {
+				return errors.New("--wait and --wait-text work on your own tab: 'oko open' the address first")
+			}
+			limit := readMax
+			if !cmd.Flag("max").Changed {
+				limit /= len(args) // the default is for the whole output
+			}
+			if !cmd.Flag("timeout").Changed {
+				timeout += time.Duration(len(args)) * 3 * time.Second
+			}
+			return readAddresses(args, limit)
+		}
+		if readBrowser {
+			return errors.New("--browser goes with addresses: oko read --browser <url>...")
 		}
 		return run(func(s *session) error {
 			p, err := s.readyPage()
@@ -141,6 +175,17 @@ var readCmd = &cobra.Command{
 	},
 }
 
+// redirector says whether the link is a search engine's own hop to a page.
+func redirector(u *neturl.URL) bool {
+	h := "." + u.Hostname()
+	for _, e := range []string{".google.", ".bing.com", ".duckduckgo.com", "search.brave.com"} {
+		if strings.Contains(h, e) && (u.Path == "/goto" || u.Path == "/url" || u.Path == "/go" || u.Path == "/l/" || strings.HasPrefix(u.Path, "/ck/")) {
+			return true
+		}
+	}
+	return false
+}
+
 // followLinks reads the pages the given links of the current page lead to.
 func followLinks(targets []string, limit int) error {
 	return run(func(s *session) error {
@@ -165,6 +210,9 @@ func followLinks(targets []string, limit int) error {
 				return fmt.Errorf("%s is not a link", t)
 			}
 			rs[i] = searchResult{Ref: t, Href: res.Value.Get("0").Str(), Title: res.Value.Get("1").Str()}
+			if u, err := neturl.Parse(rs[i].Href); err == nil && !redirector(u) {
+				rs[i].URL = rs[i].Href
+			}
 		}
 		if err := s.readTop(rs, limit); err != nil {
 			return err
@@ -188,6 +236,7 @@ func followLinks(targets []string, limit int) error {
 }
 
 func init() {
+	readCmd.Flags().BoolVar(&readBrowser, "browser", false, "read addresses in a background tab, scripts and all")
 	readCmd.Flags().BoolVar(&readFollow, "follow", false, "read the pages these links lead to, in a separate tab (--max applies to each page)")
 	readCmd.Flags().BoolVar(&readFull, "full", false, "whole page, including nav, header, footer and sidebars")
 	readCmd.Flags().IntVar(&readMax, "max", 20000, "character limit (0 = no limit)")

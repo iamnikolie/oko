@@ -72,7 +72,9 @@ func TestMain(m *testing.M) {
 
 // quietChromeFlags keep every Chrome the tests start off the user's keychain
 // and free of first-run dialogs.
-var quietChromeFlags = []string{"--use-mock-keychain", "--password-store=basic", "--no-first-run", "--no-default-browser-check"}
+var quietChromeFlags = []string{"--use-mock-keychain", "--password-store=basic", "--no-first-run", "--no-default-browser-check",
+	// Chrome refuses downloads from local addresses, where the fixtures live.
+	"--disable-features=Translate,MediaRouter,LocalNetworkAccessChecks"}
 
 func serve(host string, h http.Handler) string {
 	ln, err := net.Listen("tcp", host+":0")

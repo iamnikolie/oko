@@ -3,6 +3,8 @@
 // chrome, controls or hidden text. Deterministic; no model involved.
 function (opts) {
   const doc = document;
+  // A page laid out from its download has no address of its own.
+  const here = new URL(opts.url || location.href);
   const ws = (s) => (s || '').replace(/[ \t\r\n ]+/g, ' ');
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'BUTTON',
     'OPTION', 'HEAD', 'LINK', 'META', 'OBJECT', 'EMBED', 'AUDIO', 'VIDEO', 'MAP', 'DIALOG']);
@@ -18,14 +20,14 @@ function (opts) {
         const t = v.startsWith('a1') ? atob(v.slice(2).replace(/-/g, '+').replace(/_/g, '/')) : '';
         if (/^https?:\/\/[\x21-\x7e]+$/.test(t)) return t;
       }
-      return u.origin === location.origin ? (u.pathname + u.search + u.hash) : u.href;
+      return u.origin === here.origin ? (u.pathname + u.search + u.hash) : u.href;
     } catch (e) { return h; }
   }
 
   const TRACKING = /^(utm_\w+|trk\w*|refId|trackingId|position|pageNum|fbclid|gclid|yclid|mc_cid|mc_eid|ref_src|_hsenc|_hsmi|igshid|si)$/i;
   function stripTracking(url) {
     try {
-      const abs = new URL(url, location.href);
+      const abs = new URL(url, here);
       let changed = false;
       for (const k of [...abs.searchParams.keys()]) {
         if (TRACKING.test(k)) { abs.searchParams.delete(k); changed = true; }
@@ -375,7 +377,7 @@ function (opts) {
         if (keep && opts.links !== 'all') {
           // Smart: keep where the URL carries information — links that leave
           // the site, and links whose text reads like a title.
-          const external = /^https?:/.test(url) && !url.startsWith(location.origin);
+          const external = /^https?:/.test(url) && !url.startsWith(here.origin);
           keep = external || t.length >= 25;
         }
         if (!keep) return block ? B(inner) : inner;
@@ -488,7 +490,7 @@ function (opts) {
   // Drop immediately repeated lines (responsive duplicates, "Read more" twins).
   const lines = md.split('\n');
   md = lines.filter((l, i) => !(l && i > 0 && l === lines[i - 1])).join('\n');
-  return { title: doc.title, url: location.href, source, markdown: md, hints: this_el ? [] : hints() };
+  return { title: doc.title, url: here.href, source, markdown: md, hints: this_el ? [] : hints() };
 
   // What the page holds that this text does not, so its absence is not read
   // as "not there": other tabs, lists that scroll, data still on its way.

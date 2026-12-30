@@ -8,6 +8,9 @@ var SnapshotJS string
 //go:embed read.js
 var ReadJS string
 
+//go:embed inert.js
+var InertJS string
+
 //go:embed check.js
 var CheckJS string
 

@@ -42,6 +42,7 @@ oko read                                 # then read it
 oko back                                 # to the results; refs are new: search again or snap
 oko search "…" --read 3                  # research in one call: results plus the start of the first 3 pages
 oko read --follow e2 e5                  # then read the results you pick: one call, your tab keeps the results
+oko read https://a… https://b…           # pages you know the address of: all at once, seconds for ten
 oko search -e google,bing "…"            # ask both, merge: pages several engines agree on come first
 ```
 
@@ -73,6 +74,7 @@ Which one: **understand** a page → `read`; **lists, cards, tables** → `extra
 | `oko snap` | interactive elements + headings, one line each. `--text` adds the readable text, `--viewport` only on-screen, `--in <target>` one region, `--max N` (default 400), `--offset N` to continue, `--diff` for changes |
 | `oko read [target]` | **the page's substance as markdown** — start here to understand a page. Main content only (main/article/densest block; nav, header, footer, sidebars, buttons, floating layers, related-post cards dropped), headings, lists, code, tables incl. ARIA grids (rowspan expanded), field values; cards/stat tiles compacted to one line (`Orders pending · 1 \| Paid · 0`). `--full` whole page, `--links all\|none` (default: external + title-like links, tracking queries trimmed), `--rows N` per table (50), `--images`, `--max` chars (20000). No model involved |
 | `oko extract [selector]` | **repeated items as records**: finds the main list or table itself, or takes a selector of the items or their container. Fields: title, url, price, date, text; table rows use the header names. Own columns: `-f name=h3 -f link='a@href'` (selector inside the item, `@attr` for an attribute). `--scroll` goes through lazy and virtualized lists, `--match <regex>`, `--max N` (50), `--csv`, `--json`. Says so when it stopped early |
+| `oko read <url>...` | **read pages you have the address of**, up to 20 in one call, without touching your tab: each is downloaded and read without running its scripts, and opened in a background tab only when its text is not all there. The header says `download` or `tab`. `download` pages may lack comments, live numbers and charts; `--browser` always uses a tab (also for pages behind a login: downloads carry no cookies). `--max` per page |
 | `oko text [target]` | raw readable text of page/element (`--max` chars, default 8000) |
 | `oko html [target]` | outerHTML (`--max` bytes) |
 | `oko shot [target]` | PNG → prints path; Read it to look. `--full` whole page, `-o file`, `--diff before.png` pixel diff % + changed bounding boxes + `.diff.png` (`--threshold 8`; refuses an `-o` that would overwrite the baseline) |

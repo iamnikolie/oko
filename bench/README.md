@@ -102,3 +102,20 @@ with `search`, `extract`, `--wait` and the notes in `read`:
 The tasks were also used to find what to fix, so read this as "nothing got
 worse and the known misses are gone", not as a measured gain on new tasks. The
 first round, before the notes in `read`, was 37/40 against 37/40.
+
+## Quick reading of addresses
+
+`bench/read.py` measures what `oko read <url>...` loses against reading the
+same pages in tabs. The address lists and recorded texts live in
+`~/.oko/bench`, never here: they show what their owner reads.
+
+```sh
+python3 bench/read.py mine --refresh   # once: record every page read in a tab
+python3 bench/read.py mine             # after a change: compare the quick way
+```
+
+On 485 addresses agents had really opened (2026-12-30): 332 could be read, 280
+of them without a tab. Of 268 downloads that could be compared, 9 lacked more
+than 20% of the words a tab showed, mostly comments, tables of live data and
+cookie texts. The pages in `e2e/testdata/read-*.html` are invented copies of
+the shapes that went wrong on the way.
