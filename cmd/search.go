@@ -220,7 +220,7 @@ var searchCmd = &cobra.Command{
 					r = mergeResults(got, from, searchMax)
 				}
 				if searchRead > 0 {
-					if err := s.readTop(r.Results[:min(searchRead, len(r.Results))]); err != nil {
+					if err := s.readTop(r.Results[:min(searchRead, len(r.Results))], searchReadMax); err != nil {
 						return err
 					}
 				}
@@ -318,7 +318,7 @@ func mergeResults(pages []*searchPage, engines []string, limit int) *searchPage 
 // readTop opens the results one by one in a tab of its own, at a reader's
 // pace, and keeps the start of each page. A page that fails is reported on
 // its result; the others are still read.
-func (s *session) readTop(rs []searchResult) error {
+func (s *session) readTop(rs []searchResult, limit int) error {
 	was := s.me.Tab
 	p, err := s.newPage("about:blank", true)
 	if err != nil {
@@ -347,7 +347,7 @@ func (s *session) readTop(rs []searchResult) error {
 		if addr == "" {
 			addr = r.Href
 		}
-		pg, err := readAt(p.Timeout(min(left, 15*time.Second)), addr)
+		pg, err := readAt(p.Timeout(min(left, 15*time.Second)), addr, limit)
 		if err != nil {
 			r.Failed = err.Error()
 			continue
@@ -360,7 +360,7 @@ func (s *session) readTop(rs []searchResult) error {
 	return nil
 }
 
-func readAt(p *rod.Page, addr string) (*readResult, error) {
+func readAt(p *rod.Page, addr string, limit int) (*readResult, error) {
 	if err := checkOpenURL(addr, false); err != nil {
 		return nil, err
 	}
@@ -381,8 +381,8 @@ func readAt(p *rod.Page, addr string) (*readResult, error) {
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, err
 	}
-	if md := []rune(r.Markdown); len(md) > searchReadMax {
-		r.Markdown = string(md[:searchReadMax]) + fmt.Sprintf("\n… %d more chars", len(md)-searchReadMax)
+	if md := []rune(r.Markdown); limit > 0 && len(md) > limit {
+		r.Markdown = string(md[:limit]) + fmt.Sprintf("\n… %d more chars", len(md)-limit)
 	}
 	return &r, nil
 }
@@ -421,13 +421,7 @@ func printSearch(p *rod.Page, engine, q string, r *searchPage, merged bool) erro
 			fmt.Fprintf(stdout, "   %s\n", it.Snippet)
 		}
 	}
-	for i, it := range r.Results {
-		if it.Failed != "" {
-			fmt.Fprintf(stdout, "\n=== %d. %s: not read: %s\n", i+1, oneLine(it.Title), oneLine(it.Failed))
-		} else if it.Page != nil {
-			fmt.Fprintf(stdout, "\n=== %d. %s | %s\n\n%s\n", i+1, oneLine(it.Page.Title), it.Page.URL, it.Page.Markdown)
-		}
-	}
+	printPages(r.Results)
 	fmt.Fprintln(stdout)
 	if merged {
 		fmt.Fprintln(stdout, "open one: oko open <address> (a 'via' link works too)")
@@ -439,11 +433,22 @@ func printSearch(p *rod.Page, engine, q string, r *searchPage, merged bool) erro
 		fmt.Fprintln(stdout, "note: a cookie consent dialog covers the page; results read fine under it. Choosing in it is the user's call.")
 	}
 	if opaque {
-		fmt.Fprintf(stdout, "note: %s hides full addresses; '%s' opens a result and prints where it leads.\n", engine, click)
+		fmt.Fprintf(stdout, "note: %s hides full addresses; 'oko read --follow e2 e5' reads the results you pick and prints their addresses, '%s' opens one.\n", engine, click)
 	} else {
-		fmt.Fprintf(stdout, "open one: oko open <address>, or '%s'\n", click)
+		fmt.Fprintf(stdout, "read some: oko read --follow e2 e5; open one: oko open <address>, or '%s'\n", click)
 	}
 	return nil
+}
+
+// printPages prints the pages that were read, numbered as in rs.
+func printPages(rs []searchResult) {
+	for i, it := range rs {
+		if it.Failed != "" {
+			fmt.Fprintf(stdout, "\n=== %d. %s: not read: %s\n", i+1, oneLine(it.Title), oneLine(it.Failed))
+		} else if it.Page != nil {
+			fmt.Fprintf(stdout, "\n=== %d. %s | %s\n\n%s\n", i+1, oneLine(it.Page.Title), it.Page.URL, it.Page.Markdown)
+		}
+	}
 }
 
 func init() {

@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/go-rod/rod/lib/proto"
 	"github.com/iamnikolie/oko/internal/chrome"
@@ -16,6 +18,7 @@ var (
 	readRows   int
 	readLinks  string
 	readImages bool
+	readFollow bool
 )
 
 type readResult struct {
@@ -27,15 +30,41 @@ type readResult struct {
 }
 
 var readCmd = &cobra.Command{
-	Use:   "read [target]",
+	Use:   "read [target] | read --follow <link>...",
 	Short: "The page's content as clean markdown: main content only, no nav/controls",
 	Long: "Finds the main content (main/article, else the densest text block) and\n" +
 		"renders it as markdown: headings, paragraphs, lists, links, code, tables\n" +
 		"(including ARIA grids), field values. Site chrome, buttons, floating layers\n" +
 		"and hidden text are dropped. --full renders the whole page; a target renders\n" +
-		"one element. Deterministic, no model.",
-	Args: cobra.MaximumNArgs(1),
+		"one element. Text of collapsed sections (FAQ, accordions) is included.\n" +
+		"Deterministic, no model.\n\n" +
+		"--follow e2 e5 reads the pages those links lead to instead, one by one in a\n" +
+		"separate tab; your tab stays where it is. Made for search results.",
+	Args: func(cmd *cobra.Command, args []string) error {
+		if !readFollow {
+			return cobra.MaximumNArgs(1)(cmd, args)
+		}
+		if len(args) < 1 || len(args) > 10 {
+			return errors.New("--follow takes 1 to 10 links")
+		}
+		return nil
+	},
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if readFollow {
+			for _, f := range []string{"full", "rows", "links", "images"} {
+				if cmd.Flag(f).Changed {
+					return fmt.Errorf("--%s does not work with --follow", f)
+				}
+			}
+			if !cmd.Flag("timeout").Changed {
+				timeout += time.Duration(len(args)-1) * 12 * time.Second
+			}
+			limit := readMax
+			if !cmd.Flag("max").Changed {
+				limit /= len(args) // the default is for the whole output
+			}
+			return followLinks(args, limit)
+		}
 		return run(func(s *session) error {
 			p, err := s.readyPage()
 			if err != nil {
@@ -112,7 +141,54 @@ var readCmd = &cobra.Command{
 	},
 }
 
+// followLinks reads the pages the given links of the current page lead to.
+func followLinks(targets []string, limit int) error {
+	return run(func(s *session) error {
+		p, err := s.readyPage()
+		if err != nil {
+			return err
+		}
+		rs := make([]searchResult, len(targets))
+		for i, t := range targets {
+			el, err := element(p, t)
+			if err != nil {
+				return err
+			}
+			res, err := el.Eval(`function () {
+				const a = this.closest('a[href]') || this.querySelector('a[href]');
+				return a ? [a.href, (a.innerText || '').trim()] : null;
+			}`)
+			if err != nil {
+				return err
+			}
+			if res.Value.Nil() {
+				return fmt.Errorf("%s is not a link", t)
+			}
+			rs[i] = searchResult{Ref: t, Href: res.Value.Get("0").Str(), Title: res.Value.Get("1").Str()}
+		}
+		if err := s.readTop(rs, limit); err != nil {
+			return err
+		}
+		failed := 0
+		for _, r := range rs {
+			if r.Failed != "" {
+				failed++
+			}
+		}
+		if jsonOutput {
+			err = printJSON(map[string]any{"pages": rs})
+		} else {
+			printPages(rs)
+		}
+		if err == nil && failed == len(rs) {
+			return errors.New("none of the links could be read")
+		}
+		return err
+	})
+}
+
 func init() {
+	readCmd.Flags().BoolVar(&readFollow, "follow", false, "read the pages these links lead to, in a separate tab (--max applies to each page)")
 	readCmd.Flags().BoolVar(&readFull, "full", false, "whole page, including nav, header, footer and sidebars")
 	readCmd.Flags().IntVar(&readMax, "max", 20000, "character limit (0 = no limit)")
 	readCmd.Flags().IntVar(&readRows, "rows", 50, "rows per table (0 = all)")

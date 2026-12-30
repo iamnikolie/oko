@@ -87,6 +87,33 @@ func TestReadHints(t *testing.T) {
 	oko(t, "close")
 }
 
+func TestReadCollapsedSections(t *testing.T) {
+	t.Setenv("OKO_SESSION", "faq")
+	oko(t, "open", base+"/faq.html")
+	r := oko(t, "read")
+	must(t, r, "## Who can use it?", "Owners of a house.", "- each spouse separately", "**Nested question**", "Nested answer.",
+		"**What is the limit?**", "At most 53 000.", "### No id here", "Sibling answer.", "**Already open**", "Open answer.",
+		"note: 4 section(s)", "collapsed sections: Site menu, Loads later")
+	mustNot(t, r, "Never shown text", "Menu link", "Plain hidden text", "Tab text", "Card 1")
+	must(t, r, "Body next to its cards.")
+	oko(t, "close")
+}
+
+func TestReadFollow(t *testing.T) {
+	t.Setenv("OKO_SESSION", "follow")
+	oko(t, "open", base+"/article.html")
+	must(t, oko(t, "!", "read", "--follow", "h1"), "not a link")
+	oko(t, "open", base+"/links.html")
+	r := oko(t, "read", "--follow", "text=The FAQ page", "text=Gone page")
+	must(t, r, "=== 1. FAQ | "+base+"/faq.html", "At most 53 000.", "=== 2. Gone page: not read: the site answered HTTP 404")
+	if tabs := oko(t, "tabs"); strings.Count(tabs, "  you  ") != 1 || !strings.Contains(tabs, "links.html") {
+		t.Fatalf("a tab was left behind or the page moved:\n%s", tabs)
+	}
+	must(t, oko(t, "!", "read", "--follow"), "1 to 10")
+	must(t, oko(t, "!", "read", "--follow", "text=Gone page"), "none of the links")
+	oko(t, "close")
+}
+
 func TestSessionsStartingTogetherGetOwnTabs(t *testing.T) {
 	const n = 6
 	// A fresh browser has one blank tab nobody owns: that is the one they raced for.

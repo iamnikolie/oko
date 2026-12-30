@@ -41,6 +41,7 @@ oko click e3                             # open a result (add --js if a consent 
 oko read                                 # then read it
 oko back                                 # to the results; refs are new: search again or snap
 oko search "…" --read 3                  # research in one call: results plus the start of the first 3 pages
+oko read --follow e2 e5                  # then read the results you pick: one call, your tab keeps the results
 oko search -e google,bing "…"            # ask both, merge: pages several engines agree on come first
 ```
 
@@ -79,7 +80,8 @@ Which one: **understand** a page → `read`; **lists, cards, tables** → `extra
 | `oko eval '<js>'` | expression, statements, or function (`() => …`, `async () => …`); promises awaited; DOM nodes print as HTML. `--on <target>` passes the element: `oko eval 'el => el.value' --on e7` |
 
 `read` ends with `note:` lines about what it could not show: unopened tabs,
-collapsed sections, a scrolling list, a page still loading. Act on them before
+collapsed sections whose text the page does not hold yet, a scrolling list, a page
+still loading. Collapsed FAQ and accordion text is already included. Act on the notes before
 concluding that something is not on the page.
 
 When a modal dialog (aria-modal / `<dialog>` opened as modal) is open, `snap`

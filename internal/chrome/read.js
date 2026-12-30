@@ -37,7 +37,43 @@ function (opts) {
     } catch (e) { return url; }
   }
 
+  // ---- collapsed sections ------------------------------------------------
+  // An FAQ or accordion keeps its text in the page and only hides it, so it is
+  // read like the rest. A panel counts when a visible control says it opens
+  // it; menus (mostly links), filter forms and tabs stay out.
+  const TOGGLE = '[aria-expanded], [data-bs-toggle=collapse], [data-toggle=collapse]';
+  const panelOf = new Map(), controlOf = new Map();
+  for (const c of doc.querySelectorAll(TOGGLE)) {
+    if (c.matches('[aria-haspopup]:not([aria-haspopup=false]), [role=combobox], [role=tab], [role=menuitem], input, select') || c.closest(CHROME)) continue;
+    const ref = c.getAttribute('aria-controls') || (c.getAttribute('data-bs-target') || c.getAttribute('data-target') || c.getAttribute('href') || '').replace(/^#/, '');
+    let p = null;
+    for (const id of ref.split(/\s+/)) p = p || (id && doc.getElementById(id));
+    if (!p && !ref) {
+      // No id given: the panel is what follows the control or its heading.
+      const h = c.closest('h1, h2, h3, h4, h5, h6, dt') || c;
+      p = h.nextElementSibling;
+      if (p && (p.matches(TOGGLE) || p.querySelector(TOGGLE))) p = null;
+    }
+    if (!p || p.contains(c) || controlOf.has(p) || p.matches('[role=menu], [role=listbox], [role=tabpanel], [role=dialog], dialog, ' + CHROME)) continue;
+    const t = ws(p.textContent).trim();
+    if (!t || p.querySelectorAll('input:not([type=hidden]), select, textarea').length > 2) continue;
+    let linked = 0;
+    const links = p.querySelectorAll('a');
+    for (const a of links) linked += ws(a.textContent).trim().length;
+    if (linked > (links.length > 5 ? 0.4 : 0.6) * t.length) continue;
+    panelOf.set(c, p);
+    controlOf.set(p, c);
+  }
+  let opening = 0, opened = 0;
+  function rendered(e) { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(e).visibility !== 'hidden'; }
+  function collapsed(el, st) {
+    const c = controlOf.get(el);
+    return !!c && c.getAttribute('aria-expanded') !== 'true' && hidden(el, st) && (opening > 0 || rendered(c));
+  }
+
   function hidden(el, st) {
+    // Inside a collapsed section visibility is inherited from the section.
+    if (opening && st.visibility === 'hidden') st = { display: st.display, visibility: 'visible', position: st.position, clip: st.clip };
     if (el.hidden || el.getAttribute('aria-hidden') === 'true' || el.inert) return true;
     if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return true;
     const cls = typeof el.className === 'string' ? el.className : '';
@@ -65,8 +101,10 @@ function (opts) {
     if (opts.full || el === root || prose < 1500) return false;
     const arts = el.querySelectorAll(':scope > article, :scope > * > article');
     if (arts.length < 3) return false;
-    for (const a of arts) if (textLen(a) > 400) return false;
-    return true;
+    let cards = 0;
+    for (const a of arts) { const n = textLen(a); if (n > 400) return false; cards += n; }
+    // A wrapper that also holds the article itself is not the tail.
+    return cards > 0.5 * textLen(el);
   }
 
   function textLen(el) { return ws(el.innerText || '').trim().length; }
@@ -244,9 +282,23 @@ function (opts) {
     if (node.nodeType === 3) return ws(node.textContent);
     if (node.nodeType !== 1) return '';
     const el = node;
-    if (SKIP.has(el.tagName) && !(el.tagName === 'DIALOG' && el.open)) return '';
+    // The control's text is the section's title, though it is a button.
+    const title = panelOf.has(el) && el.tagName === 'BUTTON';
+    if (SKIP.has(el.tagName) && !title && !(el.tagName === 'DIALOG' && el.open)) return '';
     const st = getComputedStyle(el);
+    if (collapsed(el, st)) {
+      opening++;
+      const t = renderEl(el, st, ctx);
+      opening--;
+      if (t.trim()) opened++;
+      return t;
+    }
     if (hidden(el, st)) return '';
+    if (title) {
+      const t = squash(children(el, ctx));
+      if (!t || el.closest('h1, h2, h3, h4, h5, h6, dt') || /^#/.test(t)) return t ? '\n\n' + t + '\n\n' : '';
+      return '\n\n**' + ws(t).replace(/\*\*/g, '') + '**\n\n';
+    }
     const s = renderEl(el, st, ctx);
     // An inline element set apart by CSS margin or padding ("Hacker News" then
     // "new" with no space in the markup) reads as separate words.
@@ -432,7 +484,8 @@ function (opts) {
     const label = (e) => ws(e.innerText || e.getAttribute('aria-label') || '').trim().slice(0, 30);
     const tabs = [...doc.querySelectorAll('[role=tab]:not([aria-selected=true])')].filter(shown).map(label).filter(Boolean);
     if (tabs.length) out.push('tabs whose content is not shown here: ' + tabs.slice(0, 8).join(', ') + (tabs.length > 8 ? ', …' : '') + " (oko click 'text=" + tabs[0] + "')");
-    const closed = [...doc.querySelectorAll('details:not([open]) > summary, [aria-expanded=false][aria-controls]:not([role=combobox]):not([aria-haspopup])')].filter((e) => shown(e) && root.contains(e)).map(label).filter(Boolean);
+    const closed = [...doc.querySelectorAll('details:not([open]) > summary, [aria-expanded=false][aria-controls]:not([role=combobox]):not([aria-haspopup])')].filter((e) => shown(e) && root.contains(e) && !e.closest(CHROME) && !panelOf.has(e)).map(label).filter(Boolean);
+    if (opened) out.push(opened + ' section(s) in this text are collapsed on the page; no need to open them to read');
     if (closed.length) out.push('collapsed sections: ' + closed.slice(0, 6).join(', ') + (closed.length > 6 ? ', …' : ''));
     for (const e of doc.querySelectorAll('body *')) {
       if (e.scrollHeight < 3 * e.clientHeight || e.clientHeight < 80 || e.clientWidth < 150 || /^(TEXTAREA|SELECT|PRE|CODE)$/.test(e.tagName)) continue;
