@@ -428,8 +428,15 @@ func TestExtensionProfile(t *testing.T) {
 	oko(t, "-p", "mine", "open", base+"/form.html")
 	rs := oko(t, "-p", "mine", "snap")
 	send := ref(t, rs, `button "Send"`)
+	formID := ""
+	for _, l := range strings.Split(oko(t, "-p", "mine", "tabs"), "\n") {
+		if strings.Contains(l, "form.html") {
+			formID = strings.Fields(strings.TrimPrefix(strings.TrimSpace(l), "*"))[0]
+		}
+	}
 	h.mustJS(fmt.Sprintf("oko.releaseTab(%d)", form))
-	must(t, oko(t, "!", "-p", "mine", "click", send), "not handed to oko")
+	waitFor(t, func() bool { return !strings.Contains(oko(t, "ext", "status"), "form.html") })
+	must(t, oko(t, "!", "-p", "mine", "--tab", formID, "click", send), "no longer handed to oko")
 	h.mustJS(fmt.Sprintf("oko.giveTab(%d)", form))
 	waitFor(t, func() bool { return strings.Contains(oko(t, "-p", "mine", "tabs"), "Form") })
 	oko(t, "-p", "mine", "click", send)

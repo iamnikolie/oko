@@ -201,6 +201,11 @@ func (s *hub) browserCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
 			return nil, &cdpError{Code: -32602, Message: "tab " + short(p.TargetID) + " is not handed to oko (only tabs given in the oko extension popup can be driven)"}
 		}
 		s.mu.Lock()
+		for s.ending[vs.tabID] > 0 && ctx.Err() == nil {
+			s.mu.Unlock()
+			time.Sleep(2 * time.Millisecond)
+			s.mu.Lock()
+		}
 		s.nextSess++
 		vs.id = fmt.Sprintf("OKO%04d%s", s.nextSess, strings.ToUpper(randomID()))
 		s.sessions[vs.id] = vs
@@ -211,6 +216,7 @@ func (s *hub) browserCall(c *cdpClient, req cdpReq) (json.RawMessage, error) {
 		vs := s.sessions[p.SessionID]
 		if vs != nil && vs.client == c {
 			delete(s.sessions, p.SessionID)
+			s.ending[vs.tabID]++
 		} else {
 			vs = nil
 		}
@@ -460,8 +466,16 @@ func (s *hub) recordUndo(vs *vsession, method string, params, result json.RawMes
 var idleDisables = []string{"Network.disable", "Log.disable", "DOMSnapshot.disable", "DOM.disable",
 	"Performance.disable", "Runtime.disable", "Page.disable"}
 
-// endSession undoes what the session left on the tab.
+// endSession undoes what the session left on the tab. The caller took the
+// session off the list and counted it in s.ending under one lock.
 func (s *hub) endSession(vs *vsession) {
+	defer func() {
+		s.mu.Lock()
+		if s.ending[vs.tabID]--; s.ending[vs.tabID] <= 0 {
+			delete(s.ending, vs.tabID)
+		}
+		s.mu.Unlock()
+	}()
 	s.mu.Lock()
 	calls := make([]undoCall, 0, len(vs.undo))
 	for _, u := range vs.undo {
@@ -504,6 +518,7 @@ func (s *hub) dropClient(c *cdpClient) {
 		if vs.client == c {
 			gone = append(gone, vs)
 			delete(s.sessions, id)
+			s.ending[vs.tabID]++
 		}
 	}
 	s.mu.Unlock()

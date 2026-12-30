@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	neturl "net/url"
@@ -402,6 +403,13 @@ func (s *session) printPageLine(p *rod.Page) error {
 	info, err := p.Info()
 	if err != nil {
 		return err
+	}
+	if s.prof.State.Extension {
+		// The extension reports a tab's address a moment after it changed.
+		var now struct{ T, U string }
+		if raw, err := evalJSON(p, `() => ({T: document.title, U: location.href})`, nil); err == nil && json.Unmarshal(raw, &now) == nil && now.U != "" {
+			info.Title, info.URL = now.T, now.U
+		}
 	}
 	blocked, help := blockedReason(p), ""
 	if blocked != "" {

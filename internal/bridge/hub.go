@@ -22,6 +22,9 @@ type hub struct {
 	children  map[string]int       // child session id (frames, workers) → tab id
 	frames    map[string]frameRef  // child target id → where it hangs
 	nextSess  int
+	// ending counts the sessions being cleaned up per tab: a new session on
+	// the tab waits for them, or their late Page.disable would hit it.
+	ending map[int]int
 	// gone: tabs that left the list lately, newest last, so a command naming
 	// one hears why instead of "No target with given id found".
 	gone []GoneTab
@@ -76,6 +79,7 @@ func newHub(name string) *hub {
 		tabs:     map[int]*Tab{},
 		clients:  map[*cdpClient]bool{},
 		sessions: map[string]*vsession{},
+		ending:   map[int]int{},
 		children: map[string]int{},
 		frames:   map[string]frameRef{},
 	}
