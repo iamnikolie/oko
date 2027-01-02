@@ -5,6 +5,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -62,10 +63,28 @@ func (p *Profile) RemoveCamera() {
 		return
 	}
 	p.KillDir(2 * time.Second)
-	// Chrome's helpers may write for a moment after the browser is gone.
-	for i := 0; i < 20 && os.RemoveAll(p.Dir) != nil; i++ {
+	// Chrome's helpers outlive the browser for a moment and write into the
+	// folder, even bringing it back after it was deleted: wait for them, then
+	// delete until it stays gone.
+	for i := 0; i < 50 && dirInUse(p.Dir); i++ {
 		time.Sleep(100 * time.Millisecond)
 	}
+	for i, gone := 0, 0; i < 30 && gone < 3; i++ {
+		if _, err := os.Lstat(p.Dir); errors.Is(err, fs.ErrNotExist) {
+			gone++
+		} else {
+			gone = 0
+			_ = os.RemoveAll(p.Dir)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// dirInUse reports whether any process names dir on its command line, as the
+// browser and its helpers do. It only looks; nothing is signalled on its word.
+func dirInUse(dir string) bool {
+	out, err := exec.Command("ps", "-axww", "-o", "command=").Output()
+	return err == nil && strings.Contains(string(out), dir)
 }
 
 // CopyLogins brings the site data p keeps on disk to the camera: localStorage,
