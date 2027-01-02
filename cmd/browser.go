@@ -373,7 +373,7 @@ var openCmd = &cobra.Command{
 				s.claim(p.TargetID)
 				s.setCurrent(p.TargetID)
 			} else if openNew {
-				p, err = s.newPage("about:blank", true)
+				p, err = s.newWindow("about:blank")
 				if err != nil {
 					return err
 				}

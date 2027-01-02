@@ -451,7 +451,7 @@ func qaPreRun(cmd *cobra.Command, args []string) error {
 		spec.Args = []string{waitText, waitURL, waitGone}
 	case "read", "text", "snap", "check", "hover", "reload", "console", "net", "perf", "scroll":
 	case "shot":
-		if len(args) > 0 || shotFull || shotOut != "" || shotDiff != "" {
+		if len(args) > 0 || shotFull || shotOut != "" || shotDiff != "" || shotWidths != "" {
 			err = errors.New("use plain shot for masked QA evidence")
 		}
 	default:

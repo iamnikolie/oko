@@ -381,7 +381,7 @@ func (s *session) searchTab() (*rod.Page, error) {
 		s.strict = true
 		return s.page()
 	}
-	p, err := s.newPage("about:blank", true)
+	p, err := s.newWindow("about:blank")
 	if err != nil {
 		return nil, err
 	}

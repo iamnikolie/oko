@@ -92,6 +92,7 @@ Which one: **understand** a page → `read`; **lists, cards, tables** → `extra
 | `oko text [target]` | raw readable text of page/element (`--max` chars, default 8000) |
 | `oko html [target]` | outerHTML (`--max` bytes) |
 | `oko shot [target]` | PNG → prints path; Read it to look. `--full` whole page, `-o file`, `--diff before.png` pixel diff % + changed bounding boxes + `.diff.png` (`--threshold 8`; refuses an `-o` that would overwrite the baseline) |
+| `oko shot <url>... --widths 1440,390` | **screenshots of addresses, no window on the user's screen**: up to 40 pages at each width or size (`1280x800`; under 500 = phone, 2x) in a headless copy of the profile with its logins. Your tab is not touched, the browser need not run. `--full`, `--wait`, `--wait-text`, `-o <folder>`; prints one path per shot with the title, where it landed when redirected, and HTTP errors. `--timeout` is per shot |
 | `oko check` | layout audit without screenshots: horizontal overflow + offenders, broken `<img>`, occluded interactive elements, clipped open dialogs (`--fail` exits non-zero on issues) |
 | `oko eval '<js>'` | expression, statements, or function (`() => …`, `async () => …`); promises awaited; DOM nodes print as HTML. `--on <target>` passes the element: `oko eval 'el => el.value' --on e7` |
 
@@ -473,6 +474,14 @@ oko status | up [--headless] [--lang en-US] [--proxy URL] [--idle 30m|off] | dow
   session's first `oko open` takes a fresh tab, never one another session holds.
   Subagents inherit the parent's `CLAUDE_CODE_SESSION_ID`: parallel subagents
   that browse must each pass their own `--session <name>` on every call.
+- **Do not flood the user's screen.** Every session and every `--new` is one more
+  window on their desktop. Work in one tab, one page after another; never invent
+  `--session` / `OKO_SESSION` values to run shell jobs in parallel. Many pages
+  need no window at all: `oko shot <url>... --widths 1440,390` for pictures,
+  `oko read <url>...` for text, a headless profile (`oko -p <name> up --headless`)
+  for anything else. An agent session may keep 3 windows, all its `--session`
+  names together; the next one is refused. `$OKO_MAX_WINDOWS` changes the limit
+  (0 = none): only when the user asks for it.
 - `oko tabs` shows each tab's owner (`you`, another session's key, `-` for
   nobody). `open`/`close`/`revive` refuse a tab another session owns unless
   `--force`; other commands on it (`--tab`, `tab`) work but print a note.

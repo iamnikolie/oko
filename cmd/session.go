@@ -300,8 +300,7 @@ func (s *session) page() (*rod.Page, error) {
 			}
 			s.owners = nil
 			if t = s.freeTab(ts); t != nil {
-				s.setCurrent(t.TargetID)
-				err = s.me.Save()
+				err = s.claimWindow(t.TargetID)
 			}
 			unlock()
 			if err != nil {
@@ -313,7 +312,7 @@ func (s *session) page() (*rod.Page, error) {
 				"use --tab <id>, or hand over another tab", s.prof.Name)
 		}
 		if t == nil {
-			p, err := s.newPage("about:blank", s.newTargetWindow())
+			p, err := s.newWindow("about:blank")
 			if err != nil {
 				return nil, err
 			}
@@ -463,18 +462,66 @@ func (s *session) makeCurrent(id proto.TargetTargetID) {
 	}
 }
 
-// newPage opens a background tab owned by this session. The claim is saved
-// before anyone else looks for a free tab.
+// newPage opens a background tab owned by this session, for the command's own
+// short use. The claim is saved before anyone else looks for a free tab.
 func (s *session) newPage(url string, window bool) (*rod.Page, error) {
+	return s.createPage(url, window, nil)
+}
+
+// newWindow is newPage for a tab that stays after the command, within the
+// agent's share of windows (see checkWindows).
+func (s *session) newWindow(url string) (*rod.Page, error) {
+	return s.createPage(url, s.newTargetWindow(), s.checkWindows)
+}
+
+// hiddenPage is newPage without a window where Chrome can do that (and a
+// window where it cannot). Such a tab loads and lays out pages but never
+// paints, so it serves reading markup, not screenshots; it ends with the
+// command's connection at the latest.
+func (s *session) hiddenPage() (*rod.Page, error) {
+	if s.prof.State.Extension {
+		return s.newPage("about:blank", true)
+	}
+	unlock, err := s.prof.TabLock(s.ctx)
+	if err != nil {
+		return nil, err
+	}
+	var r proto.TargetCreateTargetResult
+	raw, err := s.b.Call(s.ctx, "", "Target.createTarget", map[string]any{"url": "about:blank", "hidden": true, "background": true})
+	if err == nil {
+		err = json.Unmarshal(raw, &r)
+	}
+	if err == nil {
+		s.underAgent()
+		s.claim(r.TargetID)
+		err = s.me.Save()
+	}
+	unlock()
+	if err == nil {
+		var p *rod.Page
+		if p, err = s.b.PageFromTarget(r.TargetID); err == nil {
+			return p, nil
+		}
+	}
+	return s.newPage("about:blank", true)
+}
+
+func (s *session) createPage(url string, window bool, allowed func() error) (*rod.Page, error) {
 	unlock, err := s.prof.TabLock(s.ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
+	if allowed != nil {
+		if err := allowed(); err != nil {
+			return nil, err
+		}
+	}
 	p, err := s.b.Page(proto.TargetCreateTarget{URL: url, NewWindow: window, Background: true})
 	if err != nil {
 		return nil, err
 	}
+	s.underAgent()
 	s.claim(p.TargetID)
 	return p, s.me.Save()
 }
@@ -561,9 +608,7 @@ func (s *session) record() {
 		}
 		s.saveSeen()
 	}
-	if k := agentSessionKey(); s.me.Parent == "" && k != "default" && k != s.me.Key {
-		s.me.Parent = k
-	}
+	s.underAgent()
 	_ = s.me.Save()
 }
 

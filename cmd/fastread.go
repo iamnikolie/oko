@@ -114,7 +114,7 @@ func download(p *rod.Page, u string) (body []byte, ctype string, err error) {
 // inertPage opens a tab that neither runs page scripts nor loads anything:
 // the paper that downloaded pages are laid out on for reading.
 func (s *session) inertPage() (*rod.Page, error) {
-	p, err := s.newPage("about:blank", true)
+	p, err := s.hiddenPage()
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +197,7 @@ func (s *session) readURLs(urls []string, live bool, links string) ([]urlRead, e
 		// An extension profile may refuse this; tabs still work there.
 		var err error
 		if paper, err = s.inertPage(); err == nil {
-			if net, err = s.newPage("about:blank", true); err != nil {
+			if net, err = s.hiddenPage(); err != nil {
 				_ = paper.Close()
 			}
 		}

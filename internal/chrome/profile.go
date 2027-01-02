@@ -121,6 +121,9 @@ type Profile struct {
 	Name  string
 	Dir   string
 	State State
+	// viaRelay is the port of another profile's proxy relay to go through
+	// (a camera uses the relay of the profile it copies).
+	viaRelay int
 }
 
 var nameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -393,10 +396,12 @@ func (p *Profile) launch(ctx context.Context, headless bool) (string, error) {
 		base := strings.SplitN(p.State.Lang, "-", 2)[0]
 		args = append(args, "--lang="+p.State.Lang, "--accept-lang="+p.State.Lang+","+base)
 	}
-	if p.State.Proxy != "" {
-		port, err := p.ensureRelay()
-		if err != nil {
-			return "", err
+	if p.State.Proxy != "" || p.viaRelay > 0 {
+		port := p.viaRelay
+		if port == 0 {
+			if port, err = p.ensureRelay(); err != nil {
+				return "", err
+			}
 		}
 		// WebRTC would otherwise reach STUN servers around the proxy and
 		// reveal the real address.

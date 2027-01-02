@@ -453,10 +453,17 @@ var (
 )
 
 var shotCmd = &cobra.Command{
-	Use:   "shot [target]",
-	Short: "Screenshot the viewport, the full page, or one element; prints the file path",
-	Args:  cobra.MaximumNArgs(1),
+	Use:   "shot [target | <url>...]",
+	Short: "Screenshot the viewport, the full page, one element, or many addresses without a window; prints the file paths",
+	Long: "Without an address: the current tab (viewport, --full page, or one element).\n" +
+		"With addresses (up to 40): each is opened in a headless copy of the profile,\n" +
+		"logged in like it, at every --widths size. No window appears and your own tab\n" +
+		"is not touched. --timeout counts per address and width.",
+	Example: "  oko shot\n  oko shot localhost:5173 localhost:5173/settings --widths 1440,390 --full -o shots",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if shotAddresses(args) {
+			return shootAddresses(args)
+		}
 		if shotDiff != "" {
 			if _, err := os.Stat(shotDiff); err != nil {
 				return fmt.Errorf("shot --diff: %w", err)
@@ -644,7 +651,8 @@ func init() {
 	snapCmd.Flags().IntVar(&snapMax, "max", 400, "item limit across documents (0 = all scanned items, up to 5000 per document)")
 	textCmd.Flags().IntVar(&textMax, "max", 8000, "character limit (0 = no limit)")
 	htmlCmd.Flags().IntVar(&htmlMax, "max", 20000, "byte limit (0 = no limit)")
-	shotCmd.Flags().StringVarP(&shotOut, "out", "o", "", "output file (default ~/.oko/shots/<time>.png)")
+	shotCmd.Flags().StringVarP(&shotOut, "out", "o", "", "output file (default ~/.oko/shots/<time>.png); with addresses, a folder")
+	shotCmd.Flags().StringVar(&shotWidths, "widths", "", "with addresses: widths or sizes to shoot at, e.g. 1440,390 or 1280x800 (default 1440; under 500 is a phone)")
 	shotCmd.Flags().BoolVar(&shotFull, "full", false, "whole scrollable page")
 	shotCmd.Flags().StringVar(&shotDiff, "diff", "", "compare against a previous screenshot PNG; reports changed % and bounding boxes")
 	shotCmd.Flags().IntVar(&shotThreshold, "threshold", 8, "per-channel pixel diff tolerance (0..255) for --diff")

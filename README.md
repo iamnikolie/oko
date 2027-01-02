@@ -14,6 +14,7 @@ oko click e12 --snap
 oko console --errors
 oko net --failed
 oko shot                 # prints a PNG path (--diff before.png for pixel diff + changed regions)
+oko shot localhost:5173 localhost:5173/settings --widths 1440,390   # many pages, logged in, no window on screen
 oko check                # layout audit: horizontal overflow, broken images, occluded controls, clipped dialogs
 oko mock '/api/*' --status 500 --body '{"error":"boom"}'   # CDP Fetch fault injection (dedicated profiles, this session's tabs)
 oko record start / stop -o demo.gif
@@ -261,6 +262,12 @@ run on Beta, keep it on Beta: stable Chrome refuses a profile a newer version wr
 --password-store=basic` so their throwaway Chrome never asks the keychain. State lives
 in `~/.oko` (`OKO_HOME` to move it): one Chrome user-data dir per profile,
 screenshots in `~/.oko/shots`.
+
+An agent session keeps at most 3 windows on your screen, whatever `--session`
+names it uses (`OKO_MAX_WINDOWS` to change, `0` for no limit). `oko shot <url>...`
+opens none: it copies the profile's logins (cookies, localStorage, IndexedDB, and
+sessionStorage of open tabs) to a headless Chrome under `~/.oko/camera`, and
+deletes the copy when it is done.
 
 ## Picks in Claude Code, Codex and Antigravity
 
