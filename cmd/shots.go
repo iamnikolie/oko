@@ -349,15 +349,18 @@ func logins(ctx context.Context, src, cam *chrome.Profile, urls []string) ([]*pr
 		}
 		return nil, "", src.CopyLogins(cam, hosts, true)
 	}
-	if err := src.CopyLogins(cam, hosts, false); err != nil {
-		return nil, "", err
-	}
 	b := rod.New().ControlURL(ws).NoDefaultDevice().Context(ctx)
 	if err := b.Connect(); err != nil {
 		return nil, "", err
 	}
 	res, err := proto.StorageGetCookies{}.Call(b)
 	if err != nil {
+		// A Chrome left without any window (macOS) has no context to ask:
+		// its cookie file is what there is, without session cookies.
+		fmt.Fprintf(stderr, "oko: note: profile %s has no window open; logins that last only until the browser closes are not copied\n", src.Name)
+		return nil, "", src.CopyLogins(cam, hosts, true)
+	}
+	if err := src.CopyLogins(cam, hosts, false); err != nil {
 		return nil, "", err
 	}
 	s := &session{ctx: ctx, prof: src, b: b, me: src.Session(sessionKey())}
