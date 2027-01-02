@@ -62,11 +62,17 @@ func (p *Profile) RemoveCamera() {
 	if filepath.Dir(p.Dir) != camerasDir() {
 		return
 	}
-	p.KillDir(2 * time.Second)
-	// Chrome's helpers outlive the browser for a moment and write into the
-	// folder, even bringing it back after it was deleted: wait for them, then
+	// Its helpers outlive the browser for a moment and write into the folder,
+	// even bringing it back after it was deleted: end them all, wait, then
 	// delete until it stays gone.
-	for i := 0; i < 50 && dirInUse(p.Dir); i++ {
+	for i := 0; i < 50; i++ {
+		pids := p.cameraPIDs()
+		if len(pids) == 0 {
+			break
+		}
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	for i, gone := 0, 0; i < 30 && gone < 3; i++ {
@@ -80,11 +86,24 @@ func (p *Profile) RemoveCamera() {
 	}
 }
 
-// dirInUse reports whether any process names dir on its command line, as the
-// browser and its helpers do. It only looks; nothing is signalled on its word.
-func dirInUse(dir string) bool {
-	out, err := exec.Command("ps", "-axww", "-o", "command=").Output()
-	return err == nil && strings.Contains(string(out), dir)
+// cameraPIDs lists the browser and the helpers running on the camera. Unlike
+// DirPIDs it goes by the command line alone: the folder's name is random and
+// used once, so nothing else can carry it, while a distribution's wrapper
+// script (Debian's chromium) hides which executable it is.
+func (p *Profile) cameraPIDs() []int {
+	out, err := exec.Command("ps", "-axww", "-o", "pid=,command=").Output()
+	if err != nil {
+		return nil
+	}
+	var pids []int
+	for _, line := range strings.Split(string(out), "\n") {
+		id, cmd, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if pid, err := strconv.Atoi(id); err == nil && pid > 1 && pid != os.Getpid() &&
+			strings.Contains(cmd+" ", "--user-data-dir="+p.UserDataDir()+" ") {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
 }
 
 // CopyLogins brings the site data p keeps on disk to the camera: localStorage,
