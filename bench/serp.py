@@ -3,7 +3,6 @@
 Run before a release: make serp. Four page loads, one per engine. An engine that asks for
 a human check is reported as blocked, which is not a layout failure.
 """
-import concurrent.futures
 import json
 import os
 import subprocess
@@ -36,8 +35,8 @@ def check(engine):
     return engine, "FAIL" if problems else "ok", "; ".join(problems) or f"{len(rs)} results"
 
 
-with concurrent.futures.ThreadPoolExecutor(4) as pool:
-    rows = list(pool.map(check, ["google", "bing", "ddg", "brave"]))
+# One after another: each engine is a window on the user's screen.
+rows = [check(e) for e in ["google", "bing", "ddg", "brave"]]
 for row in rows:
     print("%-7s %-8s %s" % row)
 sys.exit(any(r[1] == "FAIL" for r in rows))
